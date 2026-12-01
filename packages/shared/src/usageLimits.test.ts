@@ -2085,8 +2085,8 @@ describe("ChatGPT sharing presentation", () => {
   });
 });
 
-// Fork-only: since 2026-12-01 Google reports only the Claude & GPT group of Antigravity quotas.
-describe("Antigravity quotas Google stopped reporting", () => {
+// Fork-only: a quota summary that leaves out Antigravity's Gemini groups.
+describe("Antigravity quotas a summary left out", () => {
   const checkedAt = "2026-09-03T11:00:00.000Z";
   const antigravity = ProviderDriverKind.make("antigravity");
   const shared = {
@@ -2107,7 +2107,7 @@ describe("Antigravity quotas Google stopped reporting", () => {
     usedPercent,
     stale: {
       checkedAt: "2026-09-03T09:00:00.000Z",
-      message: "Google no longer reports this quota.",
+      message: "The latest quota summary does not include this quota.",
     },
   });
   const presentations = (
@@ -2166,7 +2166,7 @@ describe("Antigravity quotas Google stopped reporting", () => {
     expect(pool).toMatchObject({ stale: true, remainingPercent: 30 });
   });
 
-  it("a window Google stopped reporting is not an exhausted window", () => {
+  it("a window the latest reading left out is not an exhausted window", () => {
     expect(
       exhaustedUsageWindow(
         provider({ usageLimits: { checkedAt, windows: [staleGemini(100)] } }),
@@ -2175,7 +2175,7 @@ describe("Antigravity quotas Google stopped reporting", () => {
     ).toBeUndefined();
   });
 
-  it("says once per hub that Google does not report a quota", () => {
+  it("says once per hub that the summary does not include a quota", () => {
     const unreported = { checkedAt, windows: [shared], unreported: ["Gemini"] };
     expect(
       collectLimitNotices(
@@ -2184,6 +2184,6 @@ describe("Antigravity quotas Google stopped reporting", () => {
           { id: "b", usageLimits: unreported },
         ]),
       ),
-    ).toEqual(["Hub: Google does not report the Gemini quota."]);
+    ).toEqual(["Hub: The quota summary does not include the Gemini quota."]);
   });
 });

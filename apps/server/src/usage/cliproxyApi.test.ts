@@ -950,8 +950,8 @@ describe("paced Antigravity hub reads", () => {
   );
 });
 
-// Fork-only: since the evening of 2026-12-01 `daily-cloudcode-pa` answers only with the
-// "Claude and GPT models" group, while Gemini models still run into their own quota.
+// Fork-only: a hub client gets every group, Gemini's included. These guard a summary that has
+// only the "Claude and GPT models" group: Gemini then is unknown, not spent or free.
 describe("Antigravity summaries without the Gemini groups", () => {
   const account = {
     id: "antigravity-g@example.com.json",
@@ -1061,11 +1061,34 @@ describe("Antigravity summaries without the Gemini groups", () => {
     }),
   );
 
+  it.effect("a summary with the Gemini groups lists no unreported quota and no stale window", () =>
+    Effect.gen(function* () {
+      // Without Gemini first, so a stale window would have something to come from.
+      const test = summaryFixture({ groups: [claudeAndGpt] });
+      const api = yield* test.api;
+      yield* read(api);
+      test.state.summary = withGemini("2099-01-07T00:00:00Z");
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        yield* TestClock.adjust("1 hour");
+        const reading = yield* read(api);
+        expect(reading?.usageLimits.unreported).toBeUndefined();
+        expect(reading?.usageLimits.stale).toBeUndefined();
+        expect(reading?.usageLimits.windows.filter((window) => window.stale)).toEqual([]);
+        expect(reading?.usageLimits.windows.map((window) => window.id).toSorted()).toEqual([
+          "3p-5h",
+          "3p-weekly",
+          "gemini-5h",
+          "gemini-weekly",
+        ]);
+      }
+    }),
+  );
+
   it.effect("parses cloudcode-pa's always-full Gemini buckets without a made-up reset", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-12-01T20:00:00.000Z"));
-      // cloudcode-pa (without daily) reports Gemini as untouched, resetting a full window from now,
-      // even on an account Google is refusing; such buckets carry no reset.
+      // Some quota endpoints report Gemini as untouched, resetting a full window from now, even on
+      // an account Google is refusing; such buckets carry no reset.
       const test = summaryFixture({
         groups: [
           claudeAndGpt,

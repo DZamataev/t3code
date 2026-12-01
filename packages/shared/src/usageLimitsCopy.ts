@@ -132,7 +132,7 @@ export function collectLimitNotices(
           ),
         );
       }
-      // Fork-only: Google stopped reporting some Antigravity quotas, such as Gemini's.
+      // Fork-only: a quota summary can leave out some Antigravity quotas, such as Gemini's.
       const unreported = new Set(
         source.accounts.flatMap((account) =>
           account.driver === "antigravity" ? (account.usageLimits.unreported ?? []) : [],
@@ -141,7 +141,7 @@ export function collectLimitNotices(
       for (const quota of unreported) {
         notices.add(
           resolve(
-            msg("{source}: Google does not report the {quota} quota.", {
+            msg("{source}: The quota summary does not include the {quota} quota.", {
               source: label(environmentLabel, source.label),
               quota,
             }),

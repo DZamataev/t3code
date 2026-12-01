@@ -89,7 +89,7 @@ function hubPool(
             ...account,
             usageLimits: {
               ...account.usageLimits,
-              // Fork-only: a window Google stopped reporting is an old reading, not the pool.
+              // Fork-only: a window the latest reading left out is an old reading, not the pool.
               windows: account.usageLimits.windows.filter(
                 (window) => !window.stale && antigravityWindowLimitsModel(window, model),
               ),

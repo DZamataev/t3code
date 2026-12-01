@@ -1335,7 +1335,7 @@
   "42a2622893a6bced": "Nie udało się odczytać limitów.",
   "4897e228d3185c96": "Nie zgłoszono żadnych limitów.",
   "e27d2cb964df5dd5": "{source}: Nie zgłoszono żadnych kont.",
-  "84e9e06846f85e58": "{source}: Google nie podaje limitu {quota}.",
+  "4932a6c58cb01792": "{source}: podsumowanie limitów nie zawiera limitu {quota}.",
   "3e562db94c685f71": "Nieaktualne",
   "5ad944fc125ec5c7": "{account}: wyświetlany jest ostatni odczyt. {reason}",
   "161135f0aea4d1ca": "{source}: brak kont Codex, Claude lub Grok. Pominięto {providers}.",
