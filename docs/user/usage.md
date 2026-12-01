@@ -65,6 +65,8 @@ Open **Settings → Providers → Usage providers → Add hub**, choose the envi
 
 Antigravity quotas come from Google's internal quota API, read by the hub with each account's own credentials. Google has said calls to its internal APIs can get an account flagged; the hub's Antigravity accounts already reach those APIs for every request they serve, and a local Antigravity sign-in is never queried.
 
+To keep those calls rare, T3 Code reads a hub's Antigravity quotas in the background only every 30 minutes, while its Codex, Claude, and Grok accounts follow the provider refresh interval. Between reads, Usage shows the last reading. Refreshing **Usage → Limits** by hand, or changing the hub's settings, reads them at once. If a read fails (for example, the hub answers 503), the last reading stays and Usage says it is old. Set `antigravityRefreshMinutes` on the hub's entry under `usageLimitSources` in `settings.json` to change the interval; `0` reads Antigravity quotas only on a manual refresh. The Google account identity behind each hub account is asked once a day at most.
+
 ## Connect an HTTP quota source
 
 Open **Settings → Providers → Usage providers → Add HTTP source** with a GET endpoint (and optional bearer token) returning:

@@ -17,6 +17,7 @@ import {
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
   OmittedWhenNull,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -1023,6 +1024,11 @@ export const UsageLimitSourceConfig = Schema.Struct({
     secretSetting,
   ),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Fork-only: minutes between background reads of the hub's Antigravity quotas, which Google may
+   * flag when polled often. Unset means 30; 0 reads them only on a manual refresh of the limits.
+   */
+  antigravityRefreshMinutes: Schema.optional(NonNegativeInt),
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 

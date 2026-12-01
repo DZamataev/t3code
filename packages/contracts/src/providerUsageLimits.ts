@@ -65,6 +65,11 @@ export const ServerProviderUsageLimits = Schema.Struct({
       message: Schema.optional(TrimmedNonEmptyString),
     }),
   ),
+  /**
+   * Fork-only: the latest read failed, so these are the bars of the last good reading, taken at
+   * `checkedAt`. Paced hub reads (Antigravity) keep them instead of clearing the account.
+   */
+  stale: Schema.optional(Schema.Struct({ message: TrimmedNonEmptyString })),
 });
 export type ServerProviderUsageLimits = typeof ServerProviderUsageLimits.Type;
 

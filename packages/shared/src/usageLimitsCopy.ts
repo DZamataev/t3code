@@ -15,6 +15,7 @@ import {
   providersWithLimits,
   type ResetCreditChoice,
   resetCountdown,
+  hubAccountName,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
@@ -132,6 +133,18 @@ export function collectLimitNotices(
         );
       }
       for (const account of source.accounts) {
+        // Fork-only: a paced hub reading whose refresh failed still shows, so say it is old.
+        const stale = account.usageLimits.stale;
+        if (stale && !source.error) {
+          notices.add(
+            resolve(
+              msg("{account}: Showing the last reading. {reason}", {
+                account: `${label(environmentLabel, source.label)} · ${account.email ?? hubAccountName(account)}`,
+                reason: stale.message,
+              }),
+            ),
+          );
+        }
         const name = failedAccounts.get(account);
         if (name === undefined) continue;
         const notice = limitsNotice(account.usageLimits, resolve);

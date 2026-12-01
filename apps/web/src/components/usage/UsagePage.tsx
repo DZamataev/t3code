@@ -273,7 +273,12 @@ export function UsagePage() {
           if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
             return refreshUsageLimits(
               environmentId,
-              () => refreshProviders({ environmentId, input: { limitsOnly: true } }),
+              // Only a refresh by hand reads the hub's paced Antigravity quotas at once.
+              (force) =>
+                refreshProviders({
+                  environmentId,
+                  input: { limitsOnly: true, ...(force ? { force: true } : {}) },
+                }),
               automatic,
             );
           }

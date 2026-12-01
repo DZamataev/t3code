@@ -19,6 +19,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -33,7 +34,14 @@ import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
-import { makeCliproxyApi } from "./cliproxyApi.ts";
+import { makeCliproxyApi, staleReading } from "./cliproxyApi.ts";
+
+// Fork-only: Google may flag accounts whose Antigravity quota is polled often.
+const DEFAULT_ANTIGRAVITY_REFRESH_MINUTES = 30;
+
+function antigravityInterval(config: UsageLimitSourceConfig): Duration.Duration {
+  return Duration.minutes(config.antigravityRefreshMinutes ?? DEFAULT_ANTIGRAVITY_REFRESH_MINUTES);
+}
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
 const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
@@ -67,7 +75,10 @@ export class UsageLimitSources extends Context.Service<
   {
     readonly current: Effect.Effect<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly streamChanges: Stream.Stream<ReadonlyArray<UsageLimitSourceSnapshot>>;
+    /** Background read: paced hub quotas (Antigravity) are read only when their interval is due. */
     readonly refresh: Effect.Effect<void>;
+    /** A person asked for fresh limits: read every account now, paced ones included. */
+    readonly forceRefresh: Effect.Effect<void>;
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
@@ -149,6 +160,7 @@ export const make = Effect.gen(function* () {
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
     config: UsageLimitSourceConfig,
+    force: boolean,
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const url = URL.parse(config.url);
@@ -196,11 +208,22 @@ export const make = Effect.gen(function* () {
       return { ...base, accounts: [], error: missingManagementKey(config) };
     }
     const accounts = yield* api
-      .readAccounts({ url: config.url, managementKey })
+      .readAccounts(
+        { url: config.url, managementKey },
+        { force, antigravityInterval: antigravityInterval(config) },
+      )
       .pipe(Effect.result);
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
-      return { ...base, accounts: [], error: accounts.failure.detail };
+      // Fork-only: a hub that failed this once keeps its paced Antigravity readings, marked stale.
+      const kept = (yield* Ref.get(stateRef))
+        .filter((source) => source.id === id && source.endpoint === base.endpoint)
+        .flatMap((source) => source.accounts)
+        .filter(
+          (account) => account.driver === "antigravity" && account.usageLimits.windows.length > 0,
+        )
+        .map((account) => staleReading(account, accounts.failure.detail));
+      return { ...base, accounts: kept, error: accounts.failure.detail };
     }
     const { unreadProviders } = accounts.success;
     return {
@@ -221,20 +244,26 @@ export const make = Effect.gen(function* () {
 
   // Serialize refreshes so slow old-settings reads cannot resurrect removed sources after newer refreshes.
   const refreshLock = yield* Semaphore.make(1);
-  const refresh = Effect.gen(function* () {
-    const settings = yield* settingsService.getSettings.pipe(
-      Effect.orElseSucceed((): ServerSettings | null => null),
-    );
-    const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
-      ([, config]) => config.enabled,
-    );
-    const snapshots = yield* Effect.forEach(
-      entries,
-      ([id, config]) => readSource(id as UsageLimitSourceId, config),
-      { concurrency: "unbounded" },
-    );
-    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
-  }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
+  const readAll = Effect.fn("UsageLimitSources.readAll")(
+    function* (force: boolean) {
+      const settings = yield* settingsService.getSettings.pipe(
+        Effect.orElseSucceed((): ServerSettings | null => null),
+      );
+      const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
+        ([, config]) => config.enabled,
+      );
+      const snapshots = yield* Effect.forEach(
+        entries,
+        ([id, config]) => readSource(id as UsageLimitSourceId, config, force),
+        { concurrency: "unbounded" },
+      );
+      yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+    },
+    refreshLock.withPermits(1),
+    Effect.ignoreCause({ log: true }),
+  );
+  const refresh = readAll(false);
+  const forceRefresh = readAll(true);
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
   const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
@@ -259,16 +288,26 @@ export const make = Effect.gen(function* () {
       input.creditId,
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
-    const snapshot = yield* readSource(input.sourceId, config);
+    const snapshot = yield* readSource(input.sourceId, config, false);
     const previous = yield* Ref.get(stateRef);
     yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
     return result;
   }, refreshLock.withPermits(1));
 
-  yield* settingsService.streamChanges.pipe(
-    Stream.map((settings) => settings.usageLimitSources),
+  // A changed source is read in full at once. The current sources lead the stream, so an unrelated
+  // settings change does not count as a change of them.
+  const settingsChanges = yield* settingsService.subscribeChanges;
+  const currentSources = yield* settingsService.getSettings.pipe(
+    Effect.map((settings) => settings.usageLimitSources),
+    Effect.option,
+  );
+  yield* Stream.concat(
+    Stream.fromIterable(Option.toArray(currentSources)),
+    settingsChanges.pipe(Stream.map((settings) => settings.usageLimitSources)),
+  ).pipe(
     Stream.changes,
-    Stream.runForEach(() => refresh),
+    Stream.drop(Option.isSome(currentSources) ? 1 : 0),
+    Stream.runForEach(() => forceRefresh),
     Effect.forkScoped,
   );
 
@@ -298,6 +337,7 @@ export const make = Effect.gen(function* () {
     current: Ref.get(stateRef),
     consumeResetCredit,
     refresh,
+    forceRefresh,
     get streamChanges() {
       return Stream.unwrap(
         Effect.gen(function* () {
