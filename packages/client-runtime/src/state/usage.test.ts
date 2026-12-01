@@ -215,7 +215,7 @@ describe("limits refresh cooldown", () => {
   it("shares an in-flight check and skips duplicate automatic refreshes", async () => {
     const id = EnvironmentId.make("limits-in-flight");
     const oldCheck = Promise.withResolvers<string>();
-    const first = refreshUsageLimits(id, () => oldCheck.promise, true);
+    const first = refreshUsageLimits(id, () => oldCheck.promise);
     const newCheck = vi.fn(async () => "new limits");
     const manual = refreshUsageLimits(id, newCheck);
     expect(await refreshUsageLimits(id, newCheck, true)).toBeUndefined();
@@ -224,6 +224,20 @@ describe("limits refresh cooldown", () => {
     expect(await first).toBe("old limits");
     expect(await manual).toBe("old limits");
     expect(newCheck).not.toHaveBeenCalled();
+  });
+
+  it("forces only a refresh by hand, which runs after an automatic one in flight", async () => {
+    const id = EnvironmentId.make("limits-forced");
+    const automaticCheck = Promise.withResolvers<string>();
+    const automaticRefresh = vi.fn((_force: boolean) => automaticCheck.promise);
+    const automatic = refreshUsageLimits(id, automaticRefresh, true);
+    const manualRefresh = vi.fn(async (force: boolean) => (force ? "forced" : "paced"));
+    const manual = refreshUsageLimits(id, manualRefresh);
+    automaticCheck.resolve("automatic");
+    expect(await automatic).toBe("automatic");
+    expect(automaticRefresh).toHaveBeenCalledWith(false);
+    expect(await manual).toBe("forced");
+    expect(manualRefresh).toHaveBeenCalledTimes(1);
   });
 });
 

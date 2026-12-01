@@ -6,6 +6,8 @@ import {
   ServerConfigStreamEvent,
   UsageLimitSourceId,
   type ServerProviderUsageWindow,
+  type ServerSettings as ServerSettingsValue,
+  type ServerSettingsError,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -13,6 +15,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -352,6 +355,155 @@ it.effect("keeps an account's last good reading when the hub's next read of it i
   );
 });
 
+// Fork-only: Google may flag accounts whose Antigravity quota is polled often.
+const hubSettings = {
+  usageLimitSources: {
+    [UsageLimitSourceId.make("hub")]: {
+      kind: "cliproxy",
+      url: "http://hub.test:8317",
+      managementKey: "management-secret",
+      enabled: true,
+    },
+  },
+} as const;
+const pacedHub = (
+  settings: Layer.Layer<
+    ServerSettings.ServerSettingsService,
+    ServerSettingsError
+  > = ServerSettings.layerTest(hubSettings),
+) => {
+  const state = { authFilesStatus: 200 };
+  const calls: Array<string> = [];
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => {
+      if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        calls.push("auth-files");
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json(
+            {
+              files: [
+                {
+                  id: "antigravity-g.json",
+                  auth_index: "g",
+                  provider: "antigravity",
+                  email: "g@example.com",
+                  project_id: "project-7",
+                },
+                { id: "codex.json", auth_index: "c", provider: "codex", email: "c@example.com" },
+                { id: "claude.json", auth_index: "a", provider: "claude", email: "a@example.com" },
+              ],
+            },
+            { status: state.authFilesStatus },
+          ),
+        );
+      }
+      if (new URL(request.url).pathname.endsWith("/auth-files/models")) {
+        return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+      }
+      const body =
+        request.body._tag === "Uint8Array"
+          ? (JSON.parse(new TextDecoder().decode(request.body.body)) as { url: string })
+          : { url: "" };
+      calls.push(body.url);
+      const answer = body.url.includes("retrieveUserQuotaSummary")
+        ? {
+            buckets: [
+              {
+                bucketId: "gemini-weekly",
+                window: "weekly",
+                remainingFraction: 0.75,
+                resetTime: "2099-01-01T00:00:00Z",
+              },
+            ],
+          }
+        : body.url.endsWith("/userinfo")
+          ? { id: "google-42" }
+          : body.url.includes("anthropic.com")
+            ? { five_hour: { utilization: 10, resets_at: null } }
+            : { plan_type: "pro", rate_limit: { secondary_window: { used_percent: 10 } } };
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json({ status_code: 200, body: JSON.stringify(answer) }),
+      );
+    }),
+  );
+  const count = (match: string) => calls.filter((url) => url.includes(match)).length;
+  return {
+    state,
+    summaries: () => count("retrieveUserQuotaSummary"),
+    userinfos: () => count("/userinfo"),
+    codexReads: () => count("/wham/usage"),
+    claudeReads: () => count("anthropic.com"),
+    layer: Layer.mergeAll(
+      settings,
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(true),
+      }),
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ),
+  };
+};
+
+const firstSnapshot = (sources: UsageLimitSources.UsageLimitSources["Service"]) =>
+  sources.streamChanges.pipe(
+    Stream.filter((next) => next.length > 0),
+    Stream.runHead,
+    Effect.flatMap(Effect.fromOption),
+  );
+
+it.effect(
+  "the background loop reads hub Antigravity quota every 30 minutes, Codex and Claude every 5",
+  () => {
+    const hub = pacedHub();
+    return Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* firstSnapshot(sources);
+      expect([hub.summaries(), hub.codexReads(), hub.claudeReads()]).toEqual([1, 1, 1]);
+      for (let cycle = 1; cycle < 6; cycle += 1) {
+        yield* TestClock.adjust("5 minutes");
+      }
+      // Five background cycles later the Antigravity account still shows its first reading.
+      expect([hub.summaries(), hub.codexReads(), hub.claudeReads()]).toEqual([1, 6, 6]);
+      const [source] = yield* sources.current;
+      const antigravity = source?.accounts.find((account) => account.driver === "antigravity");
+      expect(antigravity?.usageLimits.unavailable).toBeUndefined();
+      expect(antigravity?.usageLimits.windows).toMatchObject([{ usedPercent: 25 }]);
+      yield* TestClock.adjust("5 minutes");
+      expect([hub.summaries(), hub.codexReads()]).toEqual([2, 7]);
+      // A refresh by hand reads it at once.
+      yield* sources.forceRefresh;
+      expect([hub.summaries(), hub.codexReads()]).toEqual([3, 8]);
+      // The Google identity was asked once over all of them.
+      expect(hub.userinfos()).toBe(1);
+    }).pipe(Effect.provide(hub.layer));
+  },
+);
+
+it.effect("a hub that fails keeps its Antigravity readings, marked stale", () => {
+  const hub = pacedHub();
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    const [good] = yield* firstSnapshot(sources);
+    hub.state.authFilesStatus = 503;
+    yield* sources.forceRefresh;
+    const [failed] = yield* sources.current;
+    expect(failed?.error).toBe("The hub answered with HTTP 503.");
+    expect(failed?.accounts.map((account) => account.driver)).toEqual(["antigravity"]);
+    const kept = failed?.accounts[0]?.usageLimits;
+    const before = good?.accounts.find((account) => account.driver === "antigravity");
+    expect(kept?.windows).toEqual(before?.usageLimits.windows);
+    expect(kept?.checkedAt).toBe(before?.usageLimits.checkedAt);
+    expect(kept?.stale?.message).toBe("The hub answered with HTTP 503.");
+  }).pipe(Effect.provide(hub.layer));
+});
+
 const NOW = Date.parse("2026-11-13T12:00:00.000Z");
 const at = (hours: number) => DateTime.formatIso(DateTime.makeUnsafe(NOW + hours * 3_600_000));
 const spent = (id: string, hours: number): ServerProviderUsageWindow => ({
@@ -565,3 +717,35 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     expect(yield* Fiber.join(stalled)).toBeNull();
   }),
 );
+
+it.effect("a change of the hub's settings reads it in full at once, other settings do not", () => {
+  return Effect.gen(function* () {
+    const changes = yield* Queue.unbounded<ServerSettingsValue>();
+    const base = yield* ServerSettings.ServerSettingsService.pipe(
+      Effect.flatMap((service) => service.getSettings),
+      Effect.provide(ServerSettings.layerTest(hubSettings)),
+    );
+    const hub = pacedHub(
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed(base),
+        subscribeChanges: Effect.succeed(Stream.fromQueue(changes)),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* firstSnapshot(sources);
+      expect(hub.summaries()).toBe(1);
+      // An unrelated setting changes: the hub is not read again.
+      yield* Queue.offer(changes, { ...base, usageLimitSources: { ...base.usageLimitSources } });
+      yield* TestClock.adjust("1 second");
+      expect(hub.summaries()).toBe(1);
+      const [id, config] = Object.entries(base.usageLimitSources)[0]!;
+      yield* Queue.offer(changes, {
+        ...base,
+        usageLimitSources: { [id]: { ...config, antigravityRefreshMinutes: 60 } },
+      });
+      yield* TestClock.adjust("1 second");
+      expect(hub.summaries()).toBe(2);
+    }).pipe(Effect.provide(hub.layer));
+  });
+});

@@ -813,6 +813,11 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
      * The config stream carries the result.
      */
     limitsOnly: Schema.optional(Schema.Boolean),
+    /**
+     * Fork-only, with `limitsOnly`: a person refreshed the limits, so hub quotas that are read on a
+     * slower pace (Antigravity) are read now too. Automatic refreshes leave it unset.
+     */
+    force: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only explicit user refreshes ask. */
     reloadSecrets: Schema.optional(Schema.Boolean),
     /**

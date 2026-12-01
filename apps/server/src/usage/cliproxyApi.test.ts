@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
+import type { UsageLimitSourceAccount } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -775,6 +777,174 @@ describe("CLIProxyAPI built-in management API", () => {
       const result = yield* api.consume(config, "missing.json", "credit").pipe(Effect.result);
       expect(result._tag).toBe("Failure");
       expect(test.requests).toHaveLength(1);
+    }),
+  );
+});
+
+// Fork-only: Google may flag accounts whose Antigravity quota is polled often.
+describe("paced Antigravity hub reads", () => {
+  const antigravityAccount = {
+    id: "antigravity-g@example.com.json",
+    auth_index: "g",
+    provider: "antigravity",
+    email: "g@example.com",
+    project_id: "project-7",
+  };
+  const codexAccount = accounts[0]!;
+  const summary = (remainingFraction: number) => ({
+    buckets: [
+      {
+        bucketId: "gemini-weekly",
+        window: "weekly",
+        remainingFraction,
+        resetTime: "2099-01-01T00:00:00Z",
+      },
+    ],
+  });
+  const pacedFixture = (
+    options: { accounts?: NonNullable<Parameters<typeof fixture>[0]>["accounts"] } = {},
+  ) => {
+    const state = { remaining: 0.75, status: 200 };
+    const test = fixture({
+      accounts: options.accounts ?? [antigravityAccount, codexAccount],
+      upstream: (request) =>
+        request.url?.endsWith("/userinfo")
+          ? { status: 200, body: { id: "google-42" } }
+          : request.url?.includes("retrieveUserQuotaSummary")
+            ? { status: state.status, body: summary(state.remaining) }
+            : {
+                status: 200,
+                body: {
+                  plan_type: "pro",
+                  rate_limit: { secondary_window: { used_percent: 10, reset_at: 4070908800 } },
+                },
+              },
+    });
+    const count = (match: (url: string) => boolean) =>
+      test.requests.filter((request) => request.body?.url && match(request.body.url)).length;
+    return {
+      ...test,
+      state,
+      summaries: () => count((url) => url.includes("retrieveUserQuotaSummary")),
+      userinfos: () => count((url) => url.endsWith("/userinfo")),
+      codexReads: () => count((url) => url.endsWith("/wham/usage")),
+    };
+  };
+  const paced = { antigravityInterval: Duration.minutes(30) };
+  const antigravityOf = (result: { readonly accounts: ReadonlyArray<UsageLimitSourceAccount> }) =>
+    result.accounts.find((account) => account.driver === "antigravity");
+
+  it.effect("reads Antigravity at most once per interval while Codex reads every time", () =>
+    Effect.gen(function* () {
+      const test = pacedFixture();
+      const api = yield* test.api;
+      const first = antigravityOf(yield* api.readAccounts(config, paced));
+      expect(first?.usageLimits.windows).toMatchObject([{ usedPercent: 25 }]);
+      test.state.remaining = 0.5;
+      for (let minute = 5; minute < 30; minute += 5) {
+        yield* TestClock.adjust("5 minutes");
+        // Between reads the account shows its last reading, with its own time.
+        expect(antigravityOf(yield* api.readAccounts(config, paced))).toEqual(first);
+      }
+      expect(test.summaries()).toBe(1);
+      expect(test.codexReads()).toBe(6);
+      yield* TestClock.adjust("5 minutes");
+      const due = antigravityOf(yield* api.readAccounts(config, paced));
+      expect(due?.usageLimits.windows).toMatchObject([{ usedPercent: 50 }]);
+      expect(due?.usageLimits.checkedAt).not.toBe(first?.usageLimits.checkedAt);
+      expect(test.summaries()).toBe(2);
+    }),
+  );
+
+  it.effect("a forced read reads Antigravity at once", () =>
+    Effect.gen(function* () {
+      const test = pacedFixture();
+      const api = yield* test.api;
+      yield* api.readAccounts(config, paced);
+      test.state.remaining = 0.1;
+      yield* TestClock.adjust("1 minute");
+      const forced = antigravityOf(yield* api.readAccounts(config, { ...paced, force: true }));
+      expect(forced?.usageLimits.windows).toMatchObject([{ usedPercent: 90 }]);
+      expect(test.summaries()).toBe(2);
+      // The forced read restarts the interval.
+      yield* TestClock.adjust("29 minutes");
+      yield* api.readAccounts(config, paced);
+      expect(test.summaries()).toBe(2);
+    }),
+  );
+
+  it.effect("asks for the Google identity once per account over many reads", () =>
+    Effect.gen(function* () {
+      const test = pacedFixture();
+      const api = yield* test.api;
+      for (let read = 0; read < 10; read += 1) {
+        const account = antigravityOf(yield* api.readAccounts(config, { force: true }));
+        expect(account?.usageLimits.credentialFingerprint).toBe(
+          "136d4952771fd67a3600053f37492cbd05828712e0b1c89ebab03d4c22ab6554",
+        );
+        yield* TestClock.adjust("1 hour");
+      }
+      expect(test.summaries()).toBe(10);
+      expect(test.userinfos()).toBe(1);
+      // A day later the identity is asked again, in case the auth file changed hands.
+      yield* TestClock.adjust("14 hours");
+      yield* api.readAccounts(config, { force: true });
+      expect(test.userinfos()).toBe(2);
+    }),
+  );
+
+  it.effect("another project behind the same auth file is read and identified anew", () =>
+    Effect.gen(function* () {
+      const listed = [{ ...antigravityAccount }];
+      const test = pacedFixture({ accounts: listed });
+      const api = yield* test.api;
+      yield* api.readAccounts(config, paced);
+      listed[0] = { ...antigravityAccount, project_id: "project-8" };
+      yield* api.readAccounts(config, paced);
+      expect(test.summaries()).toBe(2);
+      expect(test.userinfos()).toBe(2);
+    }),
+  );
+
+  it.effect("a refused read keeps the last reading, marked stale, and waits out the interval", () =>
+    Effect.gen(function* () {
+      const test = pacedFixture();
+      const api = yield* test.api;
+      const good = antigravityOf(yield* api.readAccounts(config, paced));
+      test.state.status = 503;
+      yield* TestClock.adjust("30 minutes");
+      const kept = antigravityOf(yield* api.readAccounts(config, paced));
+      expect(kept?.usageLimits.unavailable).toBeUndefined();
+      expect(kept?.usageLimits.windows).toEqual(good?.usageLimits.windows);
+      expect(kept?.usageLimits.checkedAt).toBe(good?.usageLimits.checkedAt);
+      expect(kept?.usageLimits.stale?.message).toBe(
+        "The provider refused the hub request (HTTP 503).",
+      );
+      // A failed read is a read too: the next one waits for the interval.
+      yield* TestClock.adjust("10 minutes");
+      expect(antigravityOf(yield* api.readAccounts(config, paced))).toEqual(kept);
+      expect(test.summaries()).toBe(2);
+      test.state.status = 200;
+      const fresh = antigravityOf(yield* api.readAccounts(config, { ...paced, force: true }));
+      expect(fresh?.usageLimits.stale).toBeUndefined();
+    }),
+  );
+
+  it.effect("a zero interval reads Antigravity only when forced", () =>
+    Effect.gen(function* () {
+      const test = pacedFixture();
+      const api = yield* test.api;
+      const manualOnly = { antigravityInterval: Duration.zero };
+      const unread = antigravityOf(yield* api.readAccounts(config, manualOnly));
+      expect(unread?.usageLimits.unavailable?.message).toBe(
+        "Antigravity quota is read only when the limits are refreshed by hand.",
+      );
+      expect(test.summaries()).toBe(0);
+      expect(test.codexReads()).toBe(1);
+      const forced = antigravityOf(yield* api.readAccounts(config, { ...manualOnly, force: true }));
+      yield* TestClock.adjust("1 day");
+      expect(antigravityOf(yield* api.readAccounts(config, manualOnly))).toEqual(forced);
+      expect(test.summaries()).toBe(1);
     }),
   );
 });

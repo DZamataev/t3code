@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
@@ -35,6 +36,21 @@ export interface CliproxyHub {
   readonly url: UsageLimitSourceConfig["url"];
   readonly managementKey: string;
 }
+
+/**
+ * Fork-only. Google may flag accounts that call `retrieveUserQuotaSummary` often, so a caller can
+ * pace those reads: between them an account shows its last reading with its own `checkedAt`.
+ */
+export interface ReadAccountsOptions {
+  /** Least time between two reads of one Antigravity account; zero reads only when forced. */
+  readonly antigravityInterval?: Duration.Duration;
+  /** A person asked for fresh numbers: read every account now. */
+  readonly force?: boolean;
+}
+
+// A Google account id never changes, so its fingerprint is asked once a day at most.
+const FINGERPRINT_TTL = Duration.days(1);
+const ANTIGRAVITY_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo";
 
 const AuthFile = Schema.Struct({
   id: Schema.String,
@@ -277,8 +293,13 @@ interface HubProvider {
     readonly account: AuthFile;
     readonly call: HubCall;
     readonly checkedAt: string;
+    /** The Google account fingerprint, asked at most once a day per account. */
+    readonly fingerprint: Effect.Effect<Option.Option<string>, never, Digest.Digest>;
   }) => Effect.Effect<HubReading, UsageLimitSourceError | Schema.SchemaError, Digest.Digest>;
 }
+
+const accountIdentity = (account: AuthFile) =>
+  [account.auth_index, account.project_id?.trim() ?? "", account.email ?? ""].join("\0");
 
 const listedIdentity = (account: AuthFile) => ({
   ...(account.email ? { email: account.email } : {}),
@@ -445,7 +466,7 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         "Content-Type": "application/json",
         "User-Agent": antigravityUserAgent(platform, architecture),
       }),
-      read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
+      read: Effect.fnUntraced(function* ({ account, call, checkedAt, fingerprint }) {
         const project = account.project_id?.trim();
         if (!project) {
           return yield* new UsageLimitSourceError({ detail: "No Antigravity project reported." });
@@ -457,13 +478,8 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
           return yield* new UsageLimitSourceError({ detail: "No Antigravity quota reported." });
         }
         // Local Antigravity reports no e-mail, so the Google account fingerprint is what pools the two.
-        const fingerprint = yield* call("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
-          Effect.flatMap(decodeJson),
-          Effect.flatMap(antigravityAccountFingerprint),
-          Effect.option,
-        );
         const usageLimits = makeUsageLimits({ checkedAt, windows });
-        return Option.match(fingerprint, {
+        return Option.match(yield* fingerprint, {
           onNone: () => ({ ...listedIdentity(account), usageLimits }),
           onSome: (credentialFingerprint) => ({
             usageLimits: { ...usageLimits, credentialFingerprint },
@@ -474,11 +490,33 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
   ],
 ]);
 
+/** Marks a kept reading as the last good one after a failed read, keeping its `checkedAt`. */
+export function staleReading<
+  A extends { readonly usageLimits: UsageLimitSourceAccount["usageLimits"] },
+>(reading: A, message: string): A {
+  return { ...reading, usageLimits: { ...reading.usageLimits, stale: { message } } };
+}
+
+interface PacedReading {
+  /** Auth file name reuse shows here: another login gets another index, project or e-mail. */
+  readonly identity: string;
+  readonly attemptedAt: number;
+  /** What the account shows until its next read. */
+  readonly shown: HubReading;
+  readonly good: HubReading | undefined;
+}
+
 export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
+  // Keyed by hub URL and auth file name; both live as long as the server.
+  const pacedReadings = new Map<string, PacedReading>();
+  const fingerprints = new Map<
+    string,
+    { readonly identity: string; readonly fingerprint: string; readonly at: number }
+  >();
 
   const management = Effect.fn("CliproxyApi.management")(function* (
     hub: CliproxyHub,
@@ -552,15 +590,32 @@ export const makeCliproxyApi = Effect.gen(function* () {
     return response.body;
   });
 
-  const readAccount = Effect.fn("CliproxyApi.readAccount")(function* (
+  const readReading = Effect.fn("CliproxyApi.readReading")(function* (
     hub: CliproxyHub,
     account: AuthFile,
     provider: HubProvider,
-  ) {
+  ): Effect.fn.Return<HubReading> {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const call: HubCall = (url, data) =>
       apiCall(hub, account, provider.header(account, platform, architecture), url, data);
-    const reading = yield* provider.read({ account, call, checkedAt }).pipe(
+    const key = `${hub.url}\0${account.id}`;
+    const identity = accountIdentity(account);
+    const fingerprint = Effect.gen(function* () {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const cached = fingerprints.get(key);
+      if (cached?.identity === identity && now - cached.at < Duration.toMillis(FINGERPRINT_TTL)) {
+        return Option.some(cached.fingerprint);
+      }
+      const read = yield* call(ANTIGRAVITY_USERINFO_URL).pipe(
+        Effect.flatMap(decodeJson),
+        Effect.flatMap(antigravityAccountFingerprint),
+        Effect.option,
+      );
+      if (Option.isSome(read))
+        fingerprints.set(key, { identity, fingerprint: read.value, at: now });
+      return read;
+    });
+    return yield* provider.read({ account, call, checkedAt, fingerprint }).pipe(
       Effect.provideService(Digest.Digest, digest),
       Effect.catch((error) =>
         Effect.succeed({
@@ -576,11 +631,62 @@ export const makeCliproxyApi = Effect.gen(function* () {
         }),
       ),
     );
-    return { id: account.id, driver: provider.driver, ...reading };
+  });
+
+  const readAccount = (hub: CliproxyHub, account: AuthFile, provider: HubProvider) =>
+    readReading(hub, account, provider).pipe(
+      Effect.map((reading) => ({ id: account.id, driver: provider.driver, ...reading })),
+    );
+
+  // Fork-only: Antigravity quota is read at most once per interval unless forced; a failed read
+  // keeps the last good reading, marked stale, and also waits out the interval.
+  const readPacedAccount = Effect.fn("CliproxyApi.readPacedAccount")(function* (
+    hub: CliproxyHub,
+    account: AuthFile,
+    provider: HubProvider,
+    options: ReadAccountsOptions,
+  ) {
+    const key = `${hub.url}\0${account.id}`;
+    const identity = accountIdentity(account);
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const cached = pacedReadings.get(key);
+    const entry = cached?.identity === identity ? cached : undefined;
+    const interval = options.antigravityInterval;
+    if (options.force !== true && interval !== undefined) {
+      const manualOnly = !Duration.isPositive(interval);
+      if (entry && (manualOnly || now - entry.attemptedAt < Duration.toMillis(interval))) {
+        return { id: account.id, driver: provider.driver, ...entry.shown };
+      }
+      if (manualOnly) {
+        return {
+          id: account.id,
+          driver: provider.driver,
+          ...listedIdentity(account),
+          usageLimits: makeUnavailableUsageLimits({
+            checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+            reason: "probeFailed",
+            message: "Antigravity quota is read only when the limits are refreshed by hand.",
+          }),
+        };
+      }
+    }
+    const reading = yield* readReading(hub, account, provider);
+    const failure = reading.usageLimits.unavailable;
+    const good = failure ? entry?.good : reading;
+    const shown =
+      failure && entry?.good
+        ? staleReading(
+            entry.good,
+            failure.message ?? "The hub could not read this account's usage.",
+          )
+        : reading;
+    pacedReadings.set(key, { identity, attemptedAt: now, shown, good });
+    return { id: account.id, driver: provider.driver, ...shown };
   });
 
   const readAccounts = Effect.fn("CliproxyApi.readAccounts")(function* (
     hub: CliproxyHub,
+    options: ReadAccountsOptions = {},
   ): Effect.fn.Return<
     {
       readonly accounts: ReadonlyArray<UsageLimitSourceAccount>;
@@ -612,9 +718,14 @@ export const makeCliproxyApi = Effect.gen(function* () {
     // short deadline; a slow lookup must not push a refresh past its budget.
     const [readings, models] = yield* Effect.all(
       [
-        Effect.forEach(readable, ({ account, provider }) => readAccount(hub, account, provider), {
-          concurrency: 16,
-        }),
+        Effect.forEach(
+          readable,
+          ({ account, provider }) =>
+            provider.driver === "antigravity"
+              ? readPacedAccount(hub, account, provider, options)
+              : readAccount(hub, account, provider),
+          { concurrency: 16 },
+        ),
         Effect.forEach(
           readable,
           ({ account }) =>

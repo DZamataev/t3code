@@ -41,28 +41,39 @@ export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): stri
 }
 
 const limitsRefreshAfter = new Map<EnvironmentId, number>();
-const limitsRefreshes = new Map<EnvironmentId, Promise<unknown>>();
+const limitsRefreshes = new Map<
+  EnvironmentId,
+  { readonly promise: Promise<unknown>; readonly forced: boolean }
+>();
 
+/**
+ * `refresh` gets `force` for a refresh by hand, which also reads the hub quotas the server reads
+ * on a slower pace (fork-only: Antigravity). Automatic refreshes leave them to the server.
+ */
 export async function refreshUsageLimits<A>(
   environmentId: EnvironmentId,
-  refresh: () => Promise<A>,
+  refresh: (force: boolean) => Promise<A>,
   automatic = false,
 ): Promise<A | undefined> {
   const pending = limitsRefreshes.get(environmentId);
   if (pending !== undefined) {
-    return automatic ? undefined : ((await pending) as A);
+    if (automatic) return undefined;
+    if (pending.forced) return (await pending.promise) as A;
+    // An automatic check skipped the paced quotas, so a refresh by hand still reads them after it.
+    await pending.promise.catch(() => undefined);
+    return refreshUsageLimits(environmentId, refresh);
   }
   const refreshAfter = limitsRefreshAfter.get(environmentId) ?? 0;
   // @effect-diagnostics-next-line globalDate:off
   if (automatic && Date.now() < refreshAfter) return;
   const current = Promise.resolve()
-    .then(refresh)
+    .then(() => refresh(!automatic))
     .finally(() => {
       limitsRefreshes.delete(environmentId);
       // @effect-diagnostics-next-line globalDate:off
       limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
     });
-  limitsRefreshes.set(environmentId, current);
+  limitsRefreshes.set(environmentId, { promise: current, forced: !automatic });
   return await current;
 }
 
