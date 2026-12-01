@@ -33,7 +33,7 @@ export function exhaustedUsageWindow(
   const exhausted = windows.filter(
     (window) =>
       (window.usedPercent ?? 0) >= 100 &&
-      // Fork-only: a window the provider stopped reporting is not known to be spent.
+      // Fork-only: a window the latest reading left out is not known to be spent.
       !window.stale &&
       (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model === undefined ||
@@ -525,7 +525,7 @@ export interface LimitPoolWindow {
   readonly pace: LimitPace | null;
   readonly paceRemainingPercent: number | null;
   /**
-   * Fork-only: every member's window is one the provider stopped reporting, so the numbers are
+   * Fork-only: every member's window is one the latest reading left out, so the numbers are
    * its last readings. When some members are current, only those count and the rest show apart.
    */
   readonly stale: boolean;
@@ -728,7 +728,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
   }
   const pools = [...byKey].map(([key, reported]): LimitPoolWindow => {
     const memberByAccount = new Map(reported.map((member) => [member.account.key, member]));
-    // Fork-only: a window the provider stopped reporting is neither spent nor free quota.
+    // Fork-only: a window the latest reading left out is neither spent nor free quota.
     const current = reported.filter((member) => !member.window.stale);
     const members = current.length > 0 ? current : reported;
     const first = members[0]!.window;

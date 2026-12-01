@@ -666,9 +666,9 @@ it.each([
     model: "gemini-4-argon-high",
     expected: at(2),
   },
-  // Fork-only: since 2026-12-01 Google reports only the Claude & GPT group.
+  // Fork-only: a quota summary that leaves out Antigravity's Gemini groups.
   {
-    name: "an old Gemini reading Google stopped reporting is not spent quota",
+    name: "an old Gemini reading the summary left out is not spent quota",
     accounts: [
       {
         driver: "antigravity",
@@ -677,7 +677,10 @@ it.each([
           spent("3p-5h", 1),
           {
             ...spent("gemini-5h", 24),
-            stale: { checkedAt: at(-2), message: "Google no longer reports this quota." },
+            stale: {
+              checkedAt: at(-2),
+              message: "The latest quota summary does not include this quota.",
+            },
           },
         ],
         unreported: ["Gemini"],

@@ -200,7 +200,7 @@ function SegmentPopover({
       </div>
       <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
         <Row label={gt("Left", { $context: "remaining usage" })}>{remaining}%</Row>
-        {/* Fork-only: the provider stopped reporting this window, so this is its last reading. */}
+        {/* Fork-only: the latest reading left out this window, so this is its last reading. */}
         {window.stale ? (
           <Row label={gt("Outdated")}>
             {gt("Checked {time}", {
@@ -416,7 +416,7 @@ function SegmentTriggers({
             aria-label={segmentLabel}
             className={cn(
               "relative h-5 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8",
-              // Fork-only: an old reading of a window the provider stopped reporting.
+              // Fork-only: an old reading of a window the latest reading left out.
               window.stale && "opacity-50",
             )}
           />
@@ -621,7 +621,7 @@ function PoolWindowCard({
 }) {
   const m = useMessages();
   const gt = useGT();
-  // Fork-only: every member is an old reading of a window the provider stopped reporting.
+  // Fork-only: every member is an old reading of a window the latest reading left out.
   const staleSince = pool.stale
     ? pool.members
         .map((member) => member.window.stale?.checkedAt)

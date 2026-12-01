@@ -372,7 +372,7 @@ export function hubPoolResetAt(
   for (const account of sources.flatMap((source) => source.accounts).filter(routes)) {
     // An unread account may be the one still blocked, so its refill is unknown.
     if (account.usageLimits.unavailable) return null;
-    // Fork-only: a quota Google stopped reporting may be the one still blocked.
+    // Fork-only: a quota the summary left out may be the one still blocked.
     if (
       account.driver === "antigravity" &&
       antigravityUnreportedLimitsModel(account.usageLimits.unreported, model)
@@ -382,7 +382,7 @@ export function hubPoolResetAt(
     const spent = account.usageLimits.windows.filter(
       (window) =>
         window.usedPercent >= 100 &&
-        // A window the provider stopped reporting is not known to be spent.
+        // A window the latest reading left out is not known to be spent.
         !window.stale &&
         windowLimitsModel(window, model) &&
         (account.driver !== "antigravity" || antigravityWindowLimitsModel(window, model)),

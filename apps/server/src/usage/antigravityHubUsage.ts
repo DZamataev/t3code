@@ -99,8 +99,8 @@ export const antigravityAccountFingerprint = (userInfo: unknown) =>
   decodeUserInfo(userInfo).pipe(Effect.flatMap((info) => sha256(`google-account\0${info.id}`)));
 
 /**
- * Quota families a summary left out. Since 2026-12-01 `daily-cloudcode-pa` reports only the
- * "Claude and GPT models" group, while Gemini models still run into their own quota.
+ * Quota families a summary left out. A hub client gets every group, Gemini's included; this is a
+ * guard so a summary without them shows Gemini as unknown rather than as spent or free.
  */
 export function antigravityUnreportedFamilies(
   windows: ReadonlyArray<ServerProviderUsageWindow>,
@@ -129,7 +129,12 @@ export function carryUnreportedWindows(
       ? Date.parse(window.resetsAt)
       : read + (window.windowDurationMins ?? 24 * 60) * 60_000;
     if (!Number.isFinite(until) || until <= now) return [];
-    return [{ ...window, stale: { checkedAt, message: "Google no longer reports this quota." } }];
+    return [
+      {
+        ...window,
+        stale: { checkedAt, message: "The latest quota summary does not include this quota." },
+      },
+    ];
   });
   return carried.length === 0 ? next : [...next, ...carried];
 }

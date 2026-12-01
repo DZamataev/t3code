@@ -21,7 +21,7 @@ export const ServerProviderUsageWindow = Schema.Struct({
   resetsAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
   /**
-   * Fork-only: the latest reading no longer reported this window, so these are its numbers as of
+   * Fork-only: the latest reading did not include this window, so these are its numbers as of
    * `checkedAt`. They count neither as spent nor as free quota.
    */
   stale: Schema.optional(Schema.Struct({ checkedAt: IsoDateTime, message: TrimmedNonEmptyString })),
@@ -77,7 +77,8 @@ export const ServerProviderUsageLimits = Schema.Struct({
   stale: Schema.optional(Schema.Struct({ message: TrimmedNonEmptyString })),
   /**
    * Fork-only: quota families the provider left out of the latest reading, such as Antigravity's
-   * "Gemini" since Google stopped reporting it. Their quota is unknown, neither spent nor free.
+   * "Gemini" when a quota summary does not include it. Their quota is unknown, neither spent nor
+   * free.
    */
   unreported: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });

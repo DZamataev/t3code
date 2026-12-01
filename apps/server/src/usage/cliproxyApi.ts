@@ -677,7 +677,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
       }
     }
     const read = yield* readReading(hub, account, provider);
-    // A window the summary stopped reporting keeps its last numbers, marked stale.
+    // A window the summary left out keeps its last numbers, marked stale.
     const reading =
       entry?.good && !read.usageLimits.unavailable
         ? {
