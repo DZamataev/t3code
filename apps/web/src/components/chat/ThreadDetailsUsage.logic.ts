@@ -39,8 +39,9 @@ export function resolveThreadDetailsLimits(
   const own =
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
     provider.usageLimits;
-  if (!own) return null;
   const hubs = instanceHubs(provider, sources);
+  // An instance sent to a hub may read no limits of its own at all, as Antigravity on an API key.
+  if (!own) return hubs.length > 0 ? hubPool(provider.driver, model, providers, hubs, now) : null;
   if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
   return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };

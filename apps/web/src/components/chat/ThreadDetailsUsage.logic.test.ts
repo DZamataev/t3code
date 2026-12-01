@@ -116,6 +116,45 @@ function shown(
 }
 
 describe("resolveThreadDetailsLimits", () => {
+  it("pools the hub for an instance that reads no limits of its own, as Antigravity on a key", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const agyId = ProviderInstanceId.make("antigravity");
+    const { usageLimits: _none, ...withoutLimits } = claudeInstance(unsupported);
+    const agy: ServerProvider = { ...withoutLimits, instanceId: agyId, driver: antigravity };
+    const gemini = (usedPercent: number): ServerProviderUsageLimits => ({
+      checkedAt,
+      windows: [
+        { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent },
+        { id: "3p-5h", kind: "session", label: "Claude & GPT (shared) · 5-hour", usedPercent: 90 },
+      ],
+    });
+    const sources = [
+      hub("Hub", [
+        {
+          id: "a.json",
+          driver: antigravity,
+          models: ["gemini-4-neon", "gemini-4-neon-xhigh"],
+          limits: gemini(20),
+        },
+        {
+          id: "b.json",
+          driver: antigravity,
+          models: ["gemini-4-neon", "gemini-4-neon-xhigh"],
+          limits: gemini(40),
+        },
+      ]),
+    ];
+    const resolved = resolveThreadDetailsLimits(agyId, "gemini-4-neon", [agy], sources, now);
+    expect(resolved?.kind).toBe("pool");
+    expect(
+      resolved?.kind === "pool"
+        ? resolved.windows.map((window) => [window.label, window.remainingPercent])
+        : null,
+    ).toEqual([["Gemini · 5-hour", 70]]);
+    // Without a hub there is nothing to show.
+    expect(resolveThreadDetailsLimits(agyId, "gemini-4-neon", [agy], [], now)).toBeNull();
+  });
+
   it("keeps an instance's failed reading instead of a hub it is not sent to", () => {
     const failed: ServerProviderUsageLimits = {
       checkedAt,
