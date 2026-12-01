@@ -20,7 +20,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as CodexErrors from "effect-codex-app-server/errors";
-import type { HttpClient } from "effect/http";
+import { HttpClient } from "effect/http";
 
 import type {
   CodexSettings,
@@ -993,6 +993,7 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
 }) {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   if (!input.codexSettings.enabled) return undefined;
+  const httpClient = yield* HttpClient.HttpClient;
   const resolvedEnvironment = providerProbeEnvironment(input.environment ?? process.env);
   const probeTimeoutMs = resolveProviderProbeTimeoutMs(
     "codex",
@@ -1023,6 +1024,26 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
         );
         if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
           return undefined;
+        }
+        // A codex-lb instance spends the balancer's pool, as in the full check. It names no
+        // login: Usage → Limits merges instances by login, and this one spends none.
+        const usageLimitsUrl = input.codexSettings.usageLimitsUrl.trim();
+        if (usageLimitsUrl) {
+          return {
+            usageLimits:
+              configResponse === undefined
+                ? makeUnavailableUsageLimits({
+                    checkedAt,
+                    reason: "probeFailed",
+                    message: "Codex did not answer the config request.",
+                  })
+                : yield* readCodexLbUsageLimits({
+                    url: usageLimitsUrl,
+                    apiKeyEnv: codexRouteApiKeyEnv(configResponse.config),
+                    environment: resolvedEnvironment,
+                    checkedAt,
+                  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient)),
+          };
         }
         const email = codexAccountEmail(accountResponse.account);
         const baseAuth = email ? { email } : undefined;
