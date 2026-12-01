@@ -67,6 +67,8 @@ Antigravity quotas come from Google's internal quota API, read by the hub with e
 
 To keep those calls rare, T3 Code reads a hub's Antigravity quotas in the background only every 30 minutes, while its Codex, Claude, and Grok accounts follow the provider refresh interval. Between reads, Usage shows the last reading. Refreshing **Usage → Limits** by hand, or changing the hub's settings, reads them at once. If a read fails (for example, the hub answers 503), the last reading stays and Usage says it is old. Set `antigravityRefreshMinutes` on the hub's entry under `usageLimitSources` in `settings.json` to change the interval; `0` reads Antigravity quotas only on a manual refresh. The Google account identity behind each hub account is asked once a day at most.
 
+Since December 2026, Google's quota summary reports only the shared Claude & GPT quota of Antigravity accounts, not Gemini's, though Gemini models still run into their own limit. Usage then says that Google does not report the Gemini quota. An earlier Gemini reading stays visible, dimmed and marked outdated with the time it was read, until that window would have reset. An unreported or outdated Gemini quota counts neither as spent nor as free when T3 Code works out when a hub's pool refills.
+
 ## Connect an HTTP quota source
 
 Open **Settings → Providers → Usage providers → Add HTTP source** with a GET endpoint (and optional bearer token) returning:

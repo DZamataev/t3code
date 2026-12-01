@@ -33,6 +33,8 @@ export function exhaustedUsageWindow(
   const exhausted = windows.filter(
     (window) =>
       (window.usedPercent ?? 0) >= 100 &&
+      // Fork-only: a window the provider stopped reporting is not known to be spent.
+      !window.stale &&
       (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model === undefined ||
         window.providerIds === undefined ||
@@ -522,6 +524,11 @@ export interface LimitPoolWindow {
   readonly usedPercent: number;
   readonly pace: LimitPace | null;
   readonly paceRemainingPercent: number | null;
+  /**
+   * Fork-only: every member's window is one the provider stopped reporting, so the numbers are
+   * its last readings. When some members are current, only those count and the rest show apart.
+   */
+  readonly stale: boolean;
   readonly resets: ReadonlyArray<{
     readonly member: LimitPoolMember;
     readonly at: number;
@@ -653,6 +660,7 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
       ? account.limits.windows.find(
           (window) =>
             window.usedPercent >= 100 &&
+            !window.stale &&
             (account.driver === "claudeAgent"
               ? window.id === "seven_day"
               : account.driver === "codex" && window.kind === "weekly"),
@@ -718,8 +726,11 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       else byKey.set(key, [member]);
     }
   }
-  const pools = [...byKey].map(([key, members]): LimitPoolWindow => {
-    const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
+  const pools = [...byKey].map(([key, reported]): LimitPoolWindow => {
+    const memberByAccount = new Map(reported.map((member) => [member.account.key, member]));
+    // Fork-only: a window the provider stopped reporting is neither spent nor free quota.
+    const current = reported.filter((member) => !member.window.stale);
+    const members = current.length > 0 ? current : reported;
     const first = members[0]!.window;
     const id = members[0]!.account.driver === "codex" ? key : first.id;
     // One unknown plan makes the pool incomparable by plan, so every member then counts once.
@@ -775,6 +786,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       remainingPercent: Math.round(100 - usedPercent),
       pace: meanElapsed === null ? null : paceOfShares(timedUsed, meanElapsed),
       paceRemainingPercent: meanElapsed === null ? null : Math.round((1 - meanElapsed) * 100),
+      stale: current.length === 0,
       resets,
     };
   });
@@ -945,6 +957,19 @@ export function instanceHubs(
 function antigravityQuotaFamily(id: string) {
   if (!id.startsWith("gemini")) return "shared";
   return id.includes("argon") ? "argon" : id.includes("carbon") ? "carbon" : "gemini";
+}
+
+/**
+ * Fork-only: whether a quota family the provider left out of its reading (`unreported`, such as
+ * "Gemini") may meter the model. The account's room for that model is then unknown.
+ */
+export function antigravityUnreportedLimitsModel(
+  unreported: ReadonlyArray<string> | undefined,
+  model: string | null,
+): boolean {
+  return (unreported ?? []).some((family) =>
+    antigravityWindowLimitsModel({ id: `${family.toLowerCase()}-quota` }, model),
+  );
 }
 
 /** Each Antigravity quota blocks only the models it meters. */

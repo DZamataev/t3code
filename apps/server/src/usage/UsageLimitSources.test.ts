@@ -519,6 +519,7 @@ const hub = (
     models?: ReadonlyArray<string>;
     windows?: ReadonlyArray<ServerProviderUsageWindow>;
     unavailable?: true;
+    unreported?: ReadonlyArray<string>;
   }>,
 ): UsageLimitSourceSnapshot => ({
   id: UsageLimitSourceId.make("hub"),
@@ -533,6 +534,7 @@ const hub = (
       checkedAt: at(0),
       windows: account.windows ?? [],
       ...(account.unavailable ? { unavailable: { reason: "probeFailed" as const } } : {}),
+      ...(account.unreported ? { unreported: account.unreported } : {}),
     },
   })),
 });
@@ -663,6 +665,65 @@ it.each([
     ],
     model: "gemini-4-argon-high",
     expected: at(2),
+  },
+  // Fork-only: since 2026-12-01 Google reports only the Claude & GPT group.
+  {
+    name: "an old Gemini reading Google stopped reporting is not spent quota",
+    accounts: [
+      {
+        driver: "antigravity",
+        models: ["gemini-3.1-pro-high"],
+        windows: [
+          spent("3p-5h", 1),
+          {
+            ...spent("gemini-5h", 24),
+            stale: { checkedAt: at(-2), message: "Google no longer reports this quota." },
+          },
+        ],
+        unreported: ["Gemini"],
+      },
+    ],
+    model: "gemini-3.1-pro-high",
+    expected: null,
+  },
+  {
+    name: "an unreported Gemini quota leaves a Gemini model's refill unknown",
+    accounts: [
+      {
+        driver: "antigravity",
+        models: ["gemini-3.1-pro-high", "fast", "claude-opus-4-6-thinking"],
+        windows: [spent("3p-5h", 1)],
+        unreported: ["Gemini"],
+      },
+    ],
+    model: "gemini-3.1-pro-high",
+    expected: null,
+  },
+  {
+    name: "an unreported Gemini quota leaves an alias that may route to it unknown",
+    accounts: [
+      {
+        driver: "antigravity",
+        models: ["fast"],
+        windows: [spent("3p-5h", 1)],
+        unreported: ["Gemini"],
+      },
+    ],
+    model: "fast",
+    expected: null,
+  },
+  {
+    name: "an unreported Gemini quota does not hold back Claude",
+    accounts: [
+      {
+        driver: "antigravity",
+        models: ["claude-opus-4-6-thinking"],
+        windows: [spent("3p-5h", 1)],
+        unreported: ["Gemini"],
+      },
+    ],
+    model: "claude-opus-4-6-thinking",
+    expected: at(1),
   },
 ])("hub pool reset: $name", ({ accounts, model, expected }) => {
   expect(

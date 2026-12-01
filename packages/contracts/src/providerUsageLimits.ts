@@ -20,6 +20,11 @@ export const ServerProviderUsageWindow = Schema.Struct({
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
+  /**
+   * Fork-only: the latest reading no longer reported this window, so these are its numbers as of
+   * `checkedAt`. They count neither as spent nor as free quota.
+   */
+  stale: Schema.optional(Schema.Struct({ checkedAt: IsoDateTime, message: TrimmedNonEmptyString })),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
 
@@ -70,6 +75,11 @@ export const ServerProviderUsageLimits = Schema.Struct({
    * `checkedAt`. Paced hub reads (Antigravity) keep them instead of clearing the account.
    */
   stale: Schema.optional(Schema.Struct({ message: TrimmedNonEmptyString })),
+  /**
+   * Fork-only: quota families the provider left out of the latest reading, such as Antigravity's
+   * "Gemini" since Google stopped reporting it. Their quota is unknown, neither spent nor free.
+   */
+  unreported: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type ServerProviderUsageLimits = typeof ServerProviderUsageLimits.Type;
 

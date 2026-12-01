@@ -30,7 +30,7 @@ import {
 import { ensureLocalApi } from "../../localApi";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { formatRelativeTimeLabel, formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
@@ -200,6 +200,14 @@ function SegmentPopover({
       </div>
       <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
         <Row label={gt("Left", { $context: "remaining usage" })}>{remaining}%</Row>
+        {/* Fork-only: the provider stopped reporting this window, so this is its last reading. */}
+        {window.stale ? (
+          <Row label={gt("Outdated")}>
+            {gt("Checked {time}", {
+              time: formatRelativeTimeLabel(window.stale.checkedAt, now, m),
+            })}
+          </Row>
+        ) : null}
         {window.resetsAt ? (
           <Row label={gt("Resets", { $context: "when the usage window resets" })}>
             {formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m)}
@@ -382,6 +390,7 @@ function SegmentTriggers({
         account.displayName ?? (account.email ? accountInitials(account.email) : account.driver),
       remaining,
     }),
+    window.stale ? gt("Outdated") : null,
     resetsIn,
     timeLeft === null ? null : gt("{timeLeft}% of the window left", { timeLeft }),
     credits
@@ -405,7 +414,11 @@ function SegmentTriggers({
             type="button"
             style={{ gridColumn: index, gridRow: 1, ...paceMark?.gappedTrack }}
             aria-label={segmentLabel}
-            className="relative h-5 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8"
+            className={cn(
+              "relative h-5 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8",
+              // Fork-only: an old reading of a window the provider stopped reporting.
+              window.stale && "opacity-50",
+            )}
           />
         }
       >
@@ -607,6 +620,15 @@ function PoolWindowCard({
   readonly description?: string | undefined;
 }) {
   const m = useMessages();
+  const gt = useGT();
+  // Fork-only: every member is an old reading of a window the provider stopped reporting.
+  const staleSince = pool.stale
+    ? pool.members
+        .map((member) => member.window.stale?.checkedAt)
+        .filter((at) => at !== undefined)
+        .toSorted()
+        .at(-1)
+    : undefined;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
   return (
     <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
@@ -625,6 +647,12 @@ function PoolWindowCard({
             {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
           </span>
         </span>
+        {staleSince ? (
+          <span className="text-xs text-muted-foreground">
+            {gt("Outdated")} ·{" "}
+            {gt("Checked {time}", { time: formatRelativeTimeLabel(staleSince, now, m) })}
+          </span>
+        ) : null}
         {nextRefill && pool.columns.length > 1 ? (
           <span className="text-xs text-muted-foreground tabular-nums">
             <T context="usage limit refill">
