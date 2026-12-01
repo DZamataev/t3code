@@ -98,6 +98,42 @@ const sha256 = Effect.fnUntraced(function* (text: string) {
 export const antigravityAccountFingerprint = (userInfo: unknown) =>
   decodeUserInfo(userInfo).pipe(Effect.flatMap((info) => sha256(`google-account\0${info.id}`)));
 
+/**
+ * Quota families a summary left out. Since 2026-12-01 `daily-cloudcode-pa` reports only the
+ * "Claude and GPT models" group, while Gemini models still run into their own quota.
+ */
+export function antigravityUnreportedFamilies(
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+): ReadonlyArray<string> {
+  return windows.some((window) => window.id.startsWith("gemini-")) ? [] : ["Gemini"];
+}
+
+/**
+ * Windows of an earlier reading that the latest one left out, kept as stale until they would have
+ * reset, so their last numbers stay visible without counting as current quota.
+ */
+export function carryUnreportedWindows(
+  previous: {
+    readonly checkedAt: string;
+    readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
+  },
+  next: ReadonlyArray<ServerProviderUsageWindow>,
+  now: number,
+): ReadonlyArray<ServerProviderUsageWindow> {
+  const reported = new Set(next.map((window) => window.id));
+  const carried = previous.windows.flatMap((window) => {
+    if (reported.has(window.id)) return [];
+    const checkedAt = window.stale?.checkedAt ?? previous.checkedAt;
+    const read = Date.parse(checkedAt);
+    const until = window.resetsAt
+      ? Date.parse(window.resetsAt)
+      : read + (window.windowDurationMins ?? 24 * 60) * 60_000;
+    if (!Number.isFinite(until) || until <= now) return [];
+    return [{ ...window, stale: { checkedAt, message: "Google no longer reports this quota." } }];
+  });
+  return carried.length === 0 ? next : [...next, ...carried];
+}
+
 /** Windows from a `retrieveUserQuotaSummary` answer requested at `requestedAt`. */
 export const antigravitySummaryWindows = (response: unknown, requestedAt: number) =>
   decodeSummary(response).pipe(Effect.map((summary) => summaryWindows(summary, requestedAt)));

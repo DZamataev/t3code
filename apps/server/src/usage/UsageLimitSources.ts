@@ -12,7 +12,11 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { antigravityWindowLimitsModel, hubRoutes } from "@t3tools/shared/usageLimits";
+import {
+  antigravityUnreportedLimitsModel,
+  antigravityWindowLimitsModel,
+  hubRoutes,
+} from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -368,9 +372,18 @@ export function hubPoolResetAt(
   for (const account of sources.flatMap((source) => source.accounts).filter(routes)) {
     // An unread account may be the one still blocked, so its refill is unknown.
     if (account.usageLimits.unavailable) return null;
+    // Fork-only: a quota Google stopped reporting may be the one still blocked.
+    if (
+      account.driver === "antigravity" &&
+      antigravityUnreportedLimitsModel(account.usageLimits.unreported, model)
+    ) {
+      return null;
+    }
     const spent = account.usageLimits.windows.filter(
       (window) =>
         window.usedPercent >= 100 &&
+        // A window the provider stopped reporting is not known to be spent.
+        !window.stale &&
         windowLimitsModel(window, model) &&
         (account.driver !== "antigravity" || antigravityWindowLimitsModel(window, model)),
     );

@@ -2084,3 +2084,106 @@ describe("ChatGPT sharing presentation", () => {
     ).toBe(false);
   });
 });
+
+// Fork-only: since 2026-12-01 Google reports only the Claude & GPT group of Antigravity quotas.
+describe("Antigravity quotas Google stopped reporting", () => {
+  const checkedAt = "2026-09-03T11:00:00.000Z";
+  const antigravity = ProviderDriverKind.make("antigravity");
+  const shared = {
+    id: "3p-5h",
+    kind: "session",
+    label: "Claude & GPT (shared) · 5-hour",
+    usedPercent: 40,
+    resetsAt: "2026-09-03T14:00:00.000Z",
+  } as const;
+  const gemini = {
+    id: "gemini-weekly",
+    kind: "weekly",
+    label: "Gemini · Weekly",
+    resetsAt: "2026-09-08T00:00:00.000Z",
+  } as const;
+  const staleGemini = (usedPercent: number) => ({
+    ...gemini,
+    usedPercent,
+    stale: {
+      checkedAt: "2026-09-03T09:00:00.000Z",
+      message: "Google no longer reports this quota.",
+    },
+  });
+  const presentations = (
+    accounts: ReadonlyArray<Pick<UsageLimitSourceAccount, "id" | "usageLimits">>,
+  ) =>
+    new Map([
+      [
+        EnvironmentId.make("a"),
+        {
+          entry: { target: { label: "Desktop" } },
+          serverConfig: {
+            providers: [],
+            usageLimitSources: [
+              {
+                id: UsageLimitSourceId.make("hub"),
+                kind: "cliproxy" as const,
+                label: "Hub",
+                checkedAt,
+                accounts: accounts.map((account) => ({ ...account, driver: antigravity })),
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+  const geminiPool = (input: ReturnType<typeof presentations>) =>
+    collectLimitPools(collectLimitAccounts(input), now)[0]?.windows.find(
+      (window) => window.id === "gemini-weekly",
+    );
+
+  it("keeps an old Gemini reading apart from the current ones", () => {
+    const pool = geminiPool(
+      presentations([
+        {
+          id: "fresh",
+          usageLimits: { checkedAt, windows: [shared, { ...gemini, usedPercent: 20 }] },
+        },
+        { id: "old", usageLimits: { checkedAt, windows: [shared, staleGemini(100)] } },
+      ]),
+    );
+    // The old reading counts neither as spent nor as free quota.
+    expect(pool).toMatchObject({ stale: false, remainingPercent: 80 });
+    expect(pool?.members.map((member) => member.account.key)).toEqual(["a:hub:fresh"]);
+    expect(pool?.columns.map((column) => column.window?.stale !== undefined)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it("shows a pool of old Gemini readings only as outdated", () => {
+    const pool = geminiPool(
+      presentations([
+        { id: "old", usageLimits: { checkedAt, windows: [shared, staleGemini(70)] } },
+      ]),
+    );
+    expect(pool).toMatchObject({ stale: true, remainingPercent: 30 });
+  });
+
+  it("a window Google stopped reporting is not an exhausted window", () => {
+    expect(
+      exhaustedUsageWindow(
+        provider({ usageLimits: { checkedAt, windows: [staleGemini(100)] } }),
+        now,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("says once per hub that Google does not report a quota", () => {
+    const unreported = { checkedAt, windows: [shared], unreported: ["Gemini"] };
+    expect(
+      collectLimitNotices(
+        presentations([
+          { id: "a", usageLimits: unreported },
+          { id: "b", usageLimits: unreported },
+        ]),
+      ),
+    ).toEqual(["Hub: Google does not report the Gemini quota."]);
+  });
+});

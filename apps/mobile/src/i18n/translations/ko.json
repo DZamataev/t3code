@@ -1332,6 +1332,7 @@
   "42a2622893a6bced": "한도를 읽을 수 없습니다.",
   "4897e228d3185c96": "보고된 한도가 없습니다.",
   "e27d2cb964df5dd5": "{source}: 보고된 계정이 없습니다.",
+  "84e9e06846f85e58": "{source}: Google이 {quota} 할당량을 알려 주지 않습니다.",
   "5ad944fc125ec5c7": "{account}: 마지막으로 읽은 값을 표시합니다. {reason}",
   "161135f0aea4d1ca": "{source}: Codex, Claude, Grok 계정이 없습니다. 건너뜀: {providers}.",
   "1b503134018285f4": "{days}일 {hours}시간",

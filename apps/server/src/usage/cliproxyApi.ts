@@ -23,7 +23,9 @@ import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
 import {
   antigravityAccountFingerprint,
   antigravitySummaryWindows,
+  antigravityUnreportedFamilies,
   antigravityUserAgent,
+  carryUnreportedWindows,
 } from "./antigravityHubUsage.ts";
 import {
   clampPercent,
@@ -478,7 +480,11 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
           return yield* new UsageLimitSourceError({ detail: "No Antigravity quota reported." });
         }
         // Local Antigravity reports no e-mail, so the Google account fingerprint is what pools the two.
-        const usageLimits = makeUsageLimits({ checkedAt, windows });
+        const unreported = antigravityUnreportedFamilies(windows);
+        const usageLimits = {
+          ...makeUsageLimits({ checkedAt, windows }),
+          ...(unreported.length > 0 ? { unreported } : {}),
+        };
         return Option.match(yield* fingerprint, {
           onNone: () => ({ ...listedIdentity(account), usageLimits }),
           onSome: (credentialFingerprint) => ({
@@ -670,7 +676,22 @@ export const makeCliproxyApi = Effect.gen(function* () {
         };
       }
     }
-    const reading = yield* readReading(hub, account, provider);
+    const read = yield* readReading(hub, account, provider);
+    // A window the summary stopped reporting keeps its last numbers, marked stale.
+    const reading =
+      entry?.good && !read.usageLimits.unavailable
+        ? {
+            ...read,
+            usageLimits: {
+              ...read.usageLimits,
+              windows: carryUnreportedWindows(
+                entry.good.usageLimits,
+                read.usageLimits.windows,
+                now,
+              ),
+            },
+          }
+        : read;
     const failure = reading.usageLimits.unavailable;
     const good = failure ? entry?.good : reading;
     const shown =

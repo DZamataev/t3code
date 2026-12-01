@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import type { UsageLimitSourceAccount } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -945,6 +946,149 @@ describe("paced Antigravity hub reads", () => {
       yield* TestClock.adjust("1 day");
       expect(antigravityOf(yield* api.readAccounts(config, manualOnly))).toEqual(forced);
       expect(test.summaries()).toBe(1);
+    }),
+  );
+});
+
+// Fork-only: since the evening of 2026-12-01 `daily-cloudcode-pa` answers only with the
+// "Claude and GPT models" group, while Gemini models still run into their own quota.
+describe("Antigravity summaries without the Gemini groups", () => {
+  const account = {
+    id: "antigravity-g@example.com.json",
+    auth_index: "g",
+    provider: "antigravity",
+    email: "g@example.com",
+    project_id: "project-7",
+  };
+  const bucket = (
+    bucketId: string,
+    window: string,
+    remainingFraction: number,
+    resetTime: string,
+  ) => ({
+    bucketId,
+    window,
+    remainingFraction,
+    resetTime,
+  });
+  const claudeAndGpt = {
+    displayName: "Claude and GPT models",
+    buckets: [
+      bucket("3p-weekly", "weekly", 0.6, "2099-01-07T00:00:00Z"),
+      bucket("3p-5h", "5h", 0.9, "2099-01-01T05:00:00Z"),
+    ],
+  };
+  const withGemini = (geminiReset: string) => ({
+    groups: [
+      claudeAndGpt,
+      {
+        displayName: "Gemini models",
+        buckets: [
+          bucket("gemini-weekly", "weekly", 0.25, geminiReset),
+          bucket("gemini-5h", "5h", 0, "2099-01-01T05:00:00Z"),
+        ],
+      },
+    ],
+  });
+  const summaryFixture = (first: unknown) => {
+    const state = { summary: first };
+    const test = fixture({
+      accounts: [account],
+      upstream: (request) => ({
+        status: 200,
+        body: request.url?.endsWith("/userinfo") ? { id: "google-42" } : state.summary,
+      }),
+    });
+    return { ...test, state };
+  };
+  const read = (api: Effect.Success<ReturnType<typeof fixture>["api"]>) =>
+    api.readAccounts(config, { force: true }).pipe(Effect.map(({ accounts }) => accounts[0]));
+
+  it.effect(
+    "shows Claude and GPT and says Gemini is not reported, without failing the account",
+    () =>
+      Effect.gen(function* () {
+        const test = summaryFixture({ groups: [claudeAndGpt] });
+        const reading = yield* read(yield* test.api);
+        expect(reading?.usageLimits.unavailable).toBeUndefined();
+        expect(reading?.usageLimits.unreported).toEqual(["Gemini"]);
+        expect(
+          reading?.usageLimits.windows.map((window) => [window.id, Math.round(window.usedPercent)]),
+        ).toEqual([
+          ["3p-5h", 10],
+          ["3p-weekly", 40],
+        ]);
+      }),
+  );
+
+  it.effect("keeps an earlier Gemini reading, marked stale with its time, until it resets", () =>
+    Effect.gen(function* () {
+      const geminiReset = DateTime.formatIso(DateTime.makeUnsafe(Duration.toMillis("3 hours")));
+      const test = summaryFixture(withGemini(geminiReset));
+      const api = yield* test.api;
+      const before = yield* read(api);
+      expect(before?.usageLimits.unreported).toBeUndefined();
+      test.state.summary = { groups: [claudeAndGpt] };
+      yield* TestClock.adjust("1 hour");
+      const after = yield* read(api);
+      expect(after?.usageLimits.unreported).toEqual(["Gemini"]);
+      expect(after?.usageLimits.checkedAt).not.toBe(before?.usageLimits.checkedAt);
+      const geminiWeekly = after?.usageLimits.windows.find(
+        (window) => window.id === "gemini-weekly",
+      );
+      expect(geminiWeekly).toMatchObject({
+        usedPercent: 75,
+        stale: { checkedAt: before?.usageLimits.checkedAt },
+      });
+      // The 5-hour window resets in 2099, so it stays too; both keep the first read's time.
+      expect(
+        after?.usageLimits.windows.filter((window) => window.stale).map((window) => window.id),
+      ).toEqual(["gemini-5h", "gemini-weekly"]);
+      yield* TestClock.adjust("1 hour");
+      const later = yield* read(api);
+      expect(
+        later?.usageLimits.windows.find((window) => window.id === "gemini-weekly")?.stale
+          ?.checkedAt,
+      ).toBe(before?.usageLimits.checkedAt);
+      // Past its reset the old reading says nothing, so it is dropped.
+      yield* TestClock.adjust("2 hours");
+      const reset = yield* read(api);
+      expect(reset?.usageLimits.windows.map((window) => window.id).toSorted()).toEqual([
+        "3p-5h",
+        "3p-weekly",
+        "gemini-5h",
+      ]);
+    }),
+  );
+
+  it.effect("parses cloudcode-pa's always-full Gemini buckets without a made-up reset", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-01T20:00:00.000Z"));
+      // cloudcode-pa (without daily) reports Gemini as untouched, resetting a full window from now,
+      // even on an account Google is refusing; such buckets carry no reset.
+      const test = summaryFixture({
+        groups: [
+          claudeAndGpt,
+          {
+            displayName: "Gemini models",
+            buckets: [
+              bucket("gemini-weekly", "weekly", 1, "2026-12-08T20:00:00Z"),
+              bucket("gemini-5h", "5h", 1, "2026-12-02T01:00:00Z"),
+            ],
+          },
+        ],
+      });
+      const reading = yield* read(yield* test.api);
+      expect(reading?.usageLimits.unavailable).toBeUndefined();
+      expect(reading?.usageLimits.unreported).toBeUndefined();
+      expect(
+        reading?.usageLimits.windows
+          .filter((window) => window.id.startsWith("gemini-"))
+          .map((window) => [window.id, window.usedPercent, window.resetsAt]),
+      ).toEqual([
+        ["gemini-5h", 0, undefined],
+        ["gemini-weekly", 0, undefined],
+      ]);
     }),
   );
 });

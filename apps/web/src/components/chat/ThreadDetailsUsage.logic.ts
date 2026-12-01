@@ -89,8 +89,9 @@ function hubPool(
             ...account,
             usageLimits: {
               ...account.usageLimits,
-              windows: account.usageLimits.windows.filter((window) =>
-                antigravityWindowLimitsModel(window, model),
+              // Fork-only: a window Google stopped reporting is an old reading, not the pool.
+              windows: account.usageLimits.windows.filter(
+                (window) => !window.stale && antigravityWindowLimitsModel(window, model),
               ),
             },
           }

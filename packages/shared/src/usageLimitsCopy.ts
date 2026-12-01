@@ -132,6 +132,22 @@ export function collectLimitNotices(
           ),
         );
       }
+      // Fork-only: Google stopped reporting some Antigravity quotas, such as Gemini's.
+      const unreported = new Set(
+        source.accounts.flatMap((account) =>
+          account.driver === "antigravity" ? (account.usageLimits.unreported ?? []) : [],
+        ),
+      );
+      for (const quota of unreported) {
+        notices.add(
+          resolve(
+            msg("{source}: Google does not report the {quota} quota.", {
+              source: label(environmentLabel, source.label),
+              quota,
+            }),
+          ),
+        );
+      }
       for (const account of source.accounts) {
         // Fork-only: a paced hub reading whose refresh failed still shows, so say it is old.
         const stale = account.usageLimits.stale;
