@@ -9,7 +9,12 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
-import { checkCodexProviderStatus, type CodexAppServerProviderSnapshot } from "./CodexProvider.ts";
+import {
+  checkCodexProviderStatus,
+  probeCodexUsageLimits,
+  type CodexAppServerProviderSnapshot,
+  type makeCodexAppServerHelper,
+} from "./CodexProvider.ts";
 import { codexLbUsageToWindows, readCodexLbUsageLimits } from "./codexLbUsageLimits.ts";
 
 const URL_V1_USAGE = "https://clb.test/v1/usage";
@@ -322,6 +327,68 @@ describe("checkCodexProviderStatus with a usage limits URL", () => {
       expect(http.requests).toEqual([]);
       expect(status.auth.email).toBe("login@example.com");
       expect(status.usageLimits?.unavailable?.reason).toBe("unsupported");
+    }),
+  );
+});
+
+describe("probeCodexUsageLimits with a usage limits URL", () => {
+  const decodeCodexSettings = Schema.decodeSync(CodexSettings);
+  type Helper = Effect.Success<ReturnType<typeof makeCodexAppServerHelper>>;
+  // The app-server answers the limits-only refresh the way a codex-lb instance's Codex does.
+  const helper = (config: unknown): Helper =>
+    ({
+      withClient: (_launch: unknown, use: (client: unknown) => Effect.Effect<unknown>) =>
+        use({
+          request: (method: string) =>
+            Effect.succeed(
+              method === "account/read"
+                ? {
+                    account: { type: "chatgpt", email: "login@example.com", planType: "pro" },
+                    requiresOpenaiAuth: false,
+                  }
+                : { config },
+            ),
+        }),
+    }) as unknown as Helper;
+  const limitsOf = (probed: Effect.Success<ReturnType<typeof probeCodexUsageLimits>>) =>
+    probed !== undefined && "usageLimits" in probed ? probed.usageLimits : probed;
+  const balancerRoute = {
+    model_provider: "clb",
+    model_providers: { clb: { base_url: "https://clb.test/v1", env_key: "CLB_KEY" } },
+  };
+
+  it.effect("reads the balancer's limits on the limits-only refresh, without the login", () =>
+    Effect.gen(function* () {
+      const http = stubHttp(() => Response.json(POOL_ONLY));
+      const probed = yield* probeCodexUsageLimits({
+        helper: helper(balancerRoute),
+        codexSettings: decodeCodexSettings({ usageLimitsUrl: URL_V1_USAGE }),
+        environment: { CLB_KEY: API_KEY },
+      }).pipe(Effect.provide(http.layer));
+
+      expect(http.requests.map((request) => request.url)).toEqual([URL_V1_USAGE]);
+      expect(probed).toEqual({ usageLimits: expect.any(Object) });
+      const limits = limitsOf(probed);
+      expect(limits?.unavailable).toBeUndefined();
+      expect(limits?.windows.map((window) => window.id)).toEqual([
+        "clb.test:credits-7d",
+        "clb.test:pool-accounts-weekly",
+      ]);
+    }),
+  );
+
+  it.effect("leaves an instance without the setting to Codex's own reading", () =>
+    Effect.gen(function* () {
+      const http = stubHttp(() => Response.json(POOL_ONLY));
+      const probed = yield* probeCodexUsageLimits({
+        helper: helper(balancerRoute),
+        codexSettings: decodeCodexSettings({}),
+        environment: { CLB_KEY: API_KEY },
+      }).pipe(Effect.provide(http.layer));
+
+      expect(http.requests).toEqual([]);
+      const limits = limitsOf(probed);
+      expect(limits?.unavailable?.reason).toBe("unsupported");
     }),
   );
 });

@@ -20,6 +20,7 @@ import {
   SecretProviderId,
   SettingsSecretValue,
   type SecretReference,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
@@ -768,6 +769,62 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       );
       expect(probeCount).toBeGreaterThan(sameAccountFailureProbeCount);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)("keeps a quota URL's Claude limits on the limits-only refresh", () =>
+    Effect.gen(function* () {
+      const fixtures = yield* makeTildeProviderFixtures();
+      const quotaUrl = "https://quota.example/teamclaude/quota";
+      const utilization = [0.4, 0.6];
+      let quotaReads = 0;
+      const client = HttpClient.make((request) =>
+        Effect.sync(() =>
+          HttpClientResponse.fromWeb(
+            request,
+            request.url === quotaUrl
+              ? Response.json({
+                  aggregate: {
+                    weeklyShared: {
+                      utilization: utilization[Math.min(quotaReads++, 1)],
+                      nextResetAt: 1_793_667_600_493,
+                    },
+                  },
+                  accounts: [],
+                  unknownTiers: [],
+                  warmup: {},
+                })
+              : Response.json({ version: "0.0.0" }),
+          ),
+        ),
+      );
+      const instanceId = ProviderInstanceId.make("claude_quota");
+      const { registry } = yield* makeProviderInstanceRegistry({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [instanceId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            usageAccess: "allowed",
+            environment: [{ name: "ANTHROPIC_API_KEY", value: "client-key", sensitive: false }],
+            config: makeClaudeConfig({
+              enabled: true,
+              binaryPath: fixtures.claudeBinaryPath,
+              homePath: fixtures.claudeHomePath,
+              usageLimitsUrl: quotaUrl,
+            }),
+          },
+        },
+      }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+      const instance = yield* registry.getInstance(instanceId);
+      const weekly = (snapshot: ServerProvider) =>
+        snapshot.usageLimits?.windows.map((window) => [window.id, window.usedPercent]);
+
+      expect(weekly(yield* instance!.snapshot.refresh)).toEqual([["seven_day", 40]]);
+      yield* instance!.snapshot.refreshUsage!;
+      const limitsOnly = yield* instance!.snapshot.getSnapshot;
+      expect(limitsOnly.usageLimits?.unavailable).toBeUndefined();
+      expect(weekly(limitsOnly)).toEqual([["seven_day", 60]]);
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
   const makeClaudeResetRegistry = (

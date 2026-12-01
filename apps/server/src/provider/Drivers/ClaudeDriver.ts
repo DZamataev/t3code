@@ -377,6 +377,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         yield* Ref.set(lastGoodCapabilities, undefined);
         yield* Cache.invalidateAll(capabilitiesProbeCache);
       }
+      // A quota URL or a teamclaude proxy answers for the instance, as in the full check. The
+      // CLI's reading still records its scoped bucket names for the turn events that follow.
+      const externalLimits = capabilities.usageLimits;
+      if (externalLimits !== undefined) {
+        if (capabilities.usage) {
+          yield* recordClaudeUsageResponse(scopedLimitNames, {
+            response: capabilities.usage,
+            checkedAt: capabilities.usageCheckedAt ?? checkedAt,
+          });
+        }
+        return { usageLimits: externalLimits, ...(auth ? { auth } : {}) };
+      }
       if (!capabilities.usage) {
         return {
           usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
