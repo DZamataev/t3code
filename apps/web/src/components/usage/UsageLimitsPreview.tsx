@@ -71,7 +71,7 @@ function UsageLimitsSummary() {
         </span>
         <Button
           aria-busy={refreshing}
-          aria-label={gt("Refresh limits")}
+          aria-label={gt`Refresh limits`}
           disabled={refreshing}
           onClick={refresh}
           size="icon-xs"

@@ -40,15 +40,11 @@ export function managedTelemetryOffMessage(
   resolve: MessageResolver = m,
 ): string | undefined {
   if (policy?.limits?.telemetry === false) {
-    return resolve(
-      msg("{organization} turned off product usage data.", {
-        organization: policy.organization,
-      }),
-    );
+    return resolve(msg`${{ organization: policy.organization }} turned off product usage data.`);
   }
   return telemetryOnByDefault
     ? undefined
-    : resolve(msg("This build of T3 Code doesn't send product usage data by default."));
+    : resolve(msg`This build of T3 Code doesn't send product usage data by default.`);
 }
 
 export interface ManagedInstanceLocks {
@@ -75,6 +71,6 @@ export function managedInstanceLocks(
     configKeys: fieldsUnder("config."),
     environmentNames: fieldsUnder("environment."),
     wholeEnvironment: paths.includes("environment"),
-    reason: resolve(msg("Managed by {organization}.", { organization: policy.organization })),
+    reason: resolve(msg`Managed by ${{ organization: policy.organization }}.`),
   };
 }
