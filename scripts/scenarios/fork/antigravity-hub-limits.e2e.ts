@@ -90,7 +90,7 @@ test(
       // last: a new instance makes the Usage page ask for usage access first.
       hub.answer({ geminiWeekly: 0.5, gemini5h: 0.9, sharedWeekly: 0.2 });
       await withRpc(app.baseUrl, (client) =>
-        client["server.refreshProviders"]({ limitsOnly: true, force: true }),
+        client["server.refreshProviders"]({ limitsOnly: true, fresh: true }),
       );
       const agy = writeFakeCli({
         directory: `${T3_HOME}/fork-antigravity-bin`,

@@ -42,7 +42,7 @@ const smoke = Effect.fn("forkLiveSmoke")(function* (input: {
   const startedAt = yield* Clock.currentTimeMillis;
 
   // 1. Limits: a forced limits-only refresh, as the Refresh button sends, then a fresh reading.
-  yield* rpc["server.refreshProviders"]({ limitsOnly: true, force: true }).pipe(Effect.ignore);
+  yield* rpc["server.refreshProviders"]({ limitsOnly: true, fresh: true }).pipe(Effect.ignore);
   const config = yield* rpc["server.getConfig"]({}).pipe(
     Effect.flatMap((current) => {
       const pending = current.providers.filter(
