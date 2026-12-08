@@ -197,12 +197,16 @@ const smoke = Effect.fn("forkLiveSmoke")(function* (input: {
                 ),
               )
               .pipe(
-                Effect.map(
-                  (log) =>
-                    [...log.matchAll(/"status":"failed","error":\{"message":"([^"]+)"/g)].at(
-                      -1,
-                    )?.[1],
-                ),
+                Effect.flatMap((log) => {
+                  const found = [
+                    ...log.matchAll(/"status":"failed","error":\{"message":"([^"]+)"/g),
+                  ].at(-1)?.[1];
+                  return found === undefined
+                    ? Effect.fail(new ScenarioError({ message: "no failure logged yet" }))
+                    : Effect.succeed(found);
+                }),
+                // The provider log is written just after the CLI returns.
+                Effect.retry({ schedule: Schedule.spaced("1 second"), times: 10 }),
                 Effect.orElseSucceed(() => undefined),
               );
       rows.push({
