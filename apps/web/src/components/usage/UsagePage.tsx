@@ -16,7 +16,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import { environmentIdsKey } from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -36,12 +36,11 @@ import { usePrimarySettings } from "../../hooks/useSettings";
 import { resolveHour12 } from "../../timestampFormat";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
-import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
-import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
   enumerateHourStarts,
@@ -78,7 +77,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
-import { UsageLimitsSection } from "./UsageLimits";
+import { UsageLimitsSection, useRefreshLimits } from "./UsageLimits";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
@@ -104,8 +103,10 @@ import {
   rankProvidersByMetric,
 } from "./usageProviders";
 import {
+  hiddenUsageEnvironments,
   readUsagePagePreferences,
   saveUsagePagePreferences,
+  usageEnvironmentSelection,
   type UsagePagePreferences,
 } from "./usagePagePreferences";
 
@@ -208,8 +209,12 @@ export function UsagePage() {
   const refreshingRef = useRef(false);
   const modalActionsRef = useRef<DialogPrimitive.Root.Actions | null>(null);
   const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
-  const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
-    useState<ReadonlySet<EnvironmentId> | null>(null);
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const knownEnvironmentIds = [...presentations.keys()];
+  const selectedEnvironmentIds = usageEnvironmentSelection(
+    knownEnvironmentIds,
+    preferences.hiddenEnvironments,
+  );
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
@@ -226,13 +231,10 @@ export function UsagePage() {
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
   );
-  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-  });
+  const refreshSelectedLimits = useRefreshLimits();
 
   const accessPrompts: UsageAccessPrompt[] = selectedEnvironments.flatMap((environment) =>
     environment.accessRequests.map((request) => ({
@@ -266,25 +268,7 @@ export function UsagePage() {
   };
   const refreshLimits = (automatic = false) =>
     // Settled so the timestamp still advances when a refresh throws.
-    settlePromise(() =>
-      Promise.all(
-        Array.from(presentations, ([environmentId, presentation]) => {
-          if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
-          if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
-            return refreshUsageLimits(
-              environmentId,
-              // Only a refresh by hand reads the hub's paced Antigravity quotas at once.
-              (force) =>
-                refreshProviders({
-                  environmentId,
-                  input: { limitsOnly: true, ...(force ? { force: true } : {}) },
-                }),
-              automatic,
-            );
-          }
-        }),
-      ),
-    ).then((result) => {
+    settlePromise(() => refreshSelectedLimits(selectedEnvironmentIds, automatic)).then((result) => {
       setLimitsNow(Date.now());
       if (!AsyncResult.isSuccess(result)) throw Cause.squash(result.cause);
     });
@@ -406,7 +390,11 @@ export function UsagePage() {
             environments={environments}
             selectedEnvironments={selectedEnvironments}
             selectedEnvironmentIds={selectedEnvironmentIds}
-            onSelectionChange={setSelectedEnvironmentIds}
+            onSelectionChange={(ids) =>
+              updatePreferences({
+                hiddenEnvironments: hiddenUsageEnvironments(knownEnvironmentIds, ids),
+              })
+            }
             showUsageStatus={!showingLimits}
             refreshing={refreshingUsage}
             isPartial={isPartial}

@@ -10,9 +10,10 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
+import { refreshUsageLimits, resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
   type LimitPace,
+  type LimitPresentations,
   paceOf,
   paceRemainingPercent,
   remainingPercent,
@@ -383,22 +384,17 @@ export function ResetCredits({
   );
 }
 
-/** Advance now only on explicit refresh to avoid page repaints from ticking. */
-export function UsageLimitsSection({
-  selectedEnvironmentIds,
-  hiddenProviders,
-  now,
-}: {
-  readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
-  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
-  readonly now: number;
-}) {
-  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+/** The selected environments' cached limit readings, without the hidden providers. */
+export function limitPresentations(
+  presentations: LimitPresentations,
+  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null,
+  hiddenProviders: ReadonlySet<UsageProviderKind>,
+): LimitPresentations {
   const hiddenDrivers = new Set<ServerProvider["driver"]>(
     [...hiddenProviders].map((provider) => PROVIDER_PRESENTATION[provider].driverKind),
   );
   const isVisible = (driver: ServerProvider["driver"]) => !hiddenDrivers.has(driver);
-  const selected = new Map(
+  return new Map(
     [...presentations].flatMap(([id, presentation]) => {
       if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(id)) return [];
       const config = presentation.serverConfig;
@@ -423,5 +419,49 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} now={now} />;
+}
+
+/** Refreshes the limits of the selected connected environments. */
+export function useRefreshLimits() {
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  return (selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null, automatic = false) =>
+    Promise.all(
+      Array.from(presentations, ([environmentId, presentation]) => {
+        if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
+        if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
+          return refreshUsageLimits(
+            environmentId,
+            // Only a refresh by hand reads the hub's paced Antigravity quotas at once.
+            (force) =>
+              refreshProviders({
+                environmentId,
+                input: { limitsOnly: true, ...(force ? { force: true } : {}) },
+              }),
+            automatic,
+          );
+        }
+      }),
+    );
+}
+
+/** Advance now only on explicit refresh to avoid page repaints from ticking. */
+export function UsageLimitsSection({
+  selectedEnvironmentIds,
+  hiddenProviders,
+  now,
+}: {
+  readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
+  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
+  readonly now: number;
+}) {
+  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  return (
+    <UsageLimitsPooled
+      presentations={limitPresentations(presentations, selectedEnvironmentIds, hiddenProviders)}
+      now={now}
+    />
+  );
 }
