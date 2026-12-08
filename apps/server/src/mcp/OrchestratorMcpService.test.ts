@@ -29,6 +29,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
@@ -76,6 +77,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -85,7 +87,12 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 
+const emptyUsageLimitSources = Layer.mock(UsageLimitSources.UsageLimitSources)({
+  current: Effect.succeed([]),
+});
+
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
+  Layer.provide(emptyUsageLimitSources),
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
 );
@@ -2812,6 +2819,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           detail: "fatal: not a git repository (or any of the parent directories): .git",
         });
       const layerService = OrchestratorMcpService.layer.pipe(
+        Layer.provide(emptyUsageLimitSources),
         Layer.provide(
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(true),
@@ -2920,6 +2928,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             detail: "fatal: not a git repository (or any of the parent directories): .git",
           });
         const layerService = OrchestratorMcpService.layer.pipe(
+          Layer.provide(emptyUsageLimitSources),
           Layer.provide(
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({
               isNonGitProject: () => Effect.succeed(true),
@@ -3047,7 +3056,14 @@ describe("OrchestratorMcpService provider resolution", () => {
             "release",
             "the child's workspace names only the parent's commit, so other repositories fall back to their default branch",
           );
-        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+        }).pipe(
+          Effect.provide(
+            OrchestratorMcpService.layer.pipe(
+              Layer.provide(emptyUsageLimitSources),
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -3497,6 +3513,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           ServerSettings.layerTest(),
         );
         const layerService = OrchestratorMcpService.layer.pipe(
+          Layer.provide(emptyUsageLimitSources),
           Layer.provide(
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({
               prepareRun: (input) =>
@@ -4300,6 +4317,88 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
+  describe("usage limits", () => {
+    const codexDriver = ProviderDriverKind.make("codex");
+    const limited = (): ServerProvider => ({
+      ...providerSnapshot({ instanceId: codexInstanceId, driver: codexDriver }),
+      models: [
+        { slug: "gpt-6", name: "gpt-6", isCustom: false, capabilities: null },
+        { slug: "gpt-5", name: "gpt-5", isCustom: false, capabilities: null },
+      ],
+      usageLimits: {
+        checkedAt: "2026-09-13T00:00:00.000Z",
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 40,
+            windowDurationMins: 300,
+            resetsAt: "2026-09-13T03:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    const capabilitiesFor = (
+      providers: ReadonlyArray<ServerProvider>,
+      sources: ReadonlyArray<UsageLimitSourceSnapshot> = [],
+    ) =>
+      Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.capabilities(scope);
+      }).pipe(
+        Effect.provide(
+          OrchestratorMcpService.layer.pipe(
+            Layer.provide(
+              Layer.mock(UsageLimitSources.UsageLimitSources)({ current: Effect.succeed(sources) }),
+            ),
+            Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+            Layer.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  getThreadRecords: () =>
+                    Effect.succeed(
+                      parentProjection([], { instanceId: codexInstanceId, model: "gpt-6" }),
+                    ),
+                }),
+                ServerSettings.layerTest(),
+                providerRegistryLayer(providers),
+                adapterRegistryLayer(providers.map((provider) => provider.instanceId)),
+                Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+                Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+              ),
+            ),
+          ),
+        ),
+      );
+
+    it.effect("attaches the held reading to an entry that can run", () =>
+      Effect.gen(function* () {
+        const capabilities = yield* capabilitiesFor([limited()]);
+        assert.deepEqual(capabilities.providers[0]?.usageLimits, {
+          at: "2026-09-13T00:00Z",
+          session: { left: 60, resets: "2026-09-13T03:00Z" },
+        });
+      }),
+    );
+
+    it.effect("leaves the field off an entry that cannot run", () =>
+      Effect.gen(function* () {
+        const capabilities = yield* capabilitiesFor([
+          { ...limited(), enabled: false, installed: false, status: "disabled" },
+        ]);
+        assert.notEqual(capabilities.providers[0]?.constraints.length, 0);
+        assert.isUndefined(capabilities.providers[0]?.usageLimits);
+      }),
+    );
+  });
+
   describe("scheduled tasks at modes above the caller's", () => {
     const projectId = ProjectId.make("project:scheduled");
     const boundThreadId = ThreadId.make("thread:scheduled-bound");
@@ -4352,6 +4451,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       created?: Ref.Ref<ReadonlyArray<ScheduledTask>>,
     ) =>
       OrchestratorMcpService.layer.pipe(
+        Layer.provide(emptyUsageLimitSources),
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
         Layer.provide(
           Layer.mock(GitVcsDriver.GitVcsDriver)({
@@ -4635,6 +4735,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       } = { project: existing.modelSelection },
     ) =>
       OrchestratorMcpService.layer.pipe(
+        Layer.provide(emptyUsageLimitSources),
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
         Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)(git)),
         Layer.provide(

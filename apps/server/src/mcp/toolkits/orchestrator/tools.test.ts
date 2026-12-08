@@ -27,3 +27,9 @@ it("refuses a t3_thread_update whose fields do not fit its action", () => {
     true,
   );
 });
+
+it("tells a model that orchestrator_capabilities carries usage limits", () => {
+  expect(OrchestratorToolkit.tools.orchestrator_capabilities.description).toContain(
+    "`usageLimits`: session and weekly percent left and reset time, as of `at`.",
+  );
+});

@@ -1,4 +1,4 @@
-import { UsageProviderKind } from "@t3tools/contracts";
+import { EnvironmentId, UsageProviderKind } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import { getLocalStorageItem, setLocalStorageItem } from "../../hooks/useLocalStorage";
@@ -8,6 +8,7 @@ const UsagePagePreferencesSchema = Schema.Struct({
   metric: Schema.Literals(["cost", "tokens", "limits"]),
   windowDays: Schema.Literals([1, 7, 30, 90]),
   hiddenProviders: Schema.optional(Schema.Array(UsageProviderKind)),
+  hiddenEnvironments: Schema.optional(Schema.Array(EnvironmentId)),
 });
 export type UsagePagePreferences = typeof UsagePagePreferencesSchema.Type;
 
@@ -28,4 +29,22 @@ export function saveUsagePagePreferences(preferences: UsagePagePreferences): voi
   } catch (error) {
     console.error("Could not save Usage page preferences.", error);
   }
+}
+
+/** `null` selects every environment, so a save naming none of the known ones restores the default. */
+export function usageEnvironmentSelection(
+  knownIds: readonly EnvironmentId[],
+  hiddenEnvironments: readonly EnvironmentId[] = [],
+): ReadonlySet<EnvironmentId> | null {
+  const hidden = new Set(hiddenEnvironments);
+  return knownIds.some((id) => hidden.has(id))
+    ? new Set(knownIds.filter((id) => !hidden.has(id)))
+    : null;
+}
+
+export function hiddenUsageEnvironments(
+  knownIds: readonly EnvironmentId[],
+  selection: ReadonlySet<EnvironmentId> | null,
+): EnvironmentId[] {
+  return selection === null ? [] : knownIds.filter((id) => !selection.has(id));
 }

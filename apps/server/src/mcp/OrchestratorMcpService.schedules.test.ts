@@ -19,6 +19,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Secrets from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as Mcp from "./OrchestratorMcpService.ts";
 
@@ -40,6 +41,7 @@ const dependencies = Layer.mergeAll(
   Layer.mock(Git.GitVcsDriver)({}),
   Layer.mock(Secrets.SecretRequests)({}),
   Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+  Layer.mock(UsageLimitSources.UsageLimitSources)({ current: Effect.succeed([]) }),
   Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void }),
 );
 

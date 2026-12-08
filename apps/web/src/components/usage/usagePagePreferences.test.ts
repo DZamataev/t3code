@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { readUsagePagePreferences, saveUsagePagePreferences } from "./usagePagePreferences";
+import { EnvironmentId } from "@t3tools/contracts";
+
+import {
+  hiddenUsageEnvironments,
+  readUsagePagePreferences,
+  saveUsagePagePreferences,
+  usageEnvironmentSelection,
+} from "./usagePagePreferences";
 
 const key = "t3code:usage-page-preferences:v1";
 let values: Map<string, string>;
@@ -42,5 +49,20 @@ describe("Usage page preferences", () => {
     expect(readUsagePagePreferences()).toEqual({ metric: "limits", windowDays: 30 });
     saveUsagePagePreferences({ metric: "tokens", windowDays: 7 });
     expect(readUsagePagePreferences()).toEqual({ metric: "tokens", windowDays: 7 });
+  });
+
+  it("restores a saved environment selection, and every environment once none it names is known", () => {
+    const [local, remote, laptop] = ["local", "remote", "laptop"].map((id) =>
+      EnvironmentId.make(id),
+    );
+    const known = [local!, remote!];
+    const hidden = hiddenUsageEnvironments(known, new Set([local!]));
+    saveUsagePagePreferences({ metric: "limits", windowDays: 30, hiddenEnvironments: hidden });
+
+    const saved = readUsagePagePreferences().hiddenEnvironments;
+    expect(usageEnvironmentSelection(known, saved)).toEqual(new Set([local]));
+    expect(usageEnvironmentSelection([local!, laptop!], saved)).toBeNull();
+    expect(usageEnvironmentSelection(known, undefined)).toBeNull();
+    expect(hiddenUsageEnvironments(known, null)).toEqual([]);
   });
 });

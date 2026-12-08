@@ -43,6 +43,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { UsageLimitsPreview } from "../usage/UsageLimitsPreview";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -300,11 +301,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssuesClick}
             />
           ) : null}
-          <SidebarUtilityItem
-            icon={<ChartNoAxesColumnIcon />}
-            label={gt("Usage")}
-            onClick={handleUsageClick}
-          />
+          <SidebarMenuItem className="shrink-0">
+            <UsageLimitsPreview
+              trigger={
+                <SidebarMenuButton aria-label={gt("Usage")} onClick={handleUsageClick} size="icon">
+                  <ChartNoAxesColumnIcon />
+                </SidebarMenuButton>
+              }
+            />
+          </SidebarMenuItem>
         </>
       )}
       <SidebarThreadUndoNotice />

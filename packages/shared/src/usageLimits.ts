@@ -1,5 +1,5 @@
 import {
-  type EnvironmentId,
+  EnvironmentId,
   type ModelSelection,
   type ServerSettings,
   type ProjectId,
@@ -945,7 +945,7 @@ export function withUsageLimitsCommands(
 }
 
 /** The hubs an instance sends its requests through: those whose address is its endpoint. */
-export function instanceHubs(
+function instanceHubs(
   provider: ServerProvider,
   sources: UsageLimitSourceSnapshots,
 ): UsageLimitSourceSnapshots {
@@ -1159,4 +1159,102 @@ export function collectProviderUsageLimits(
     }
   }
   return { createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)), accounts, notices };
+}
+
+/** One instance's limits: its own reading, or the pool of the hub it sends its models to. */
+export type InstanceUsageLimits =
+  | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }
+  | { readonly kind: "pool"; readonly windows: readonly LimitPoolWindow[] };
+
+// collectLimitAccounts keys its input by environment; the resolver reads one, so any id serves.
+const RESOLVER_ENVIRONMENT = EnvironmentId.make("usage-limits-resolver");
+
+// The thread card counts unapproved usage access as a notice, so that reading cannot be shown.
+function hasReadableLimits(limits: ServerProviderUsageLimits): boolean {
+  return !limits.needsUsageAccess && limitsNotice(limits) === null;
+}
+
+export function resolveInstanceUsageLimits(
+  providerInstanceId: ProviderInstanceId | null,
+  model: string | null,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+): InstanceUsageLimits | null {
+  const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
+  if (!provider) return null;
+  const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
+  // Only this instance's data: the report keeps one instance per login, and any other entry may be
+  // a different login or workspace, so fall back to the instance's own snapshot.
+  const own =
+    report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
+    provider.usageLimits;
+  const hubs = instanceHubs(provider, sources);
+  // An instance sent to a hub may read no limits of its own at all, as Antigravity on an API key.
+  if (!own) {
+    return hubs.length > 0 ? hubPool(provider.driver, model, providers, hubs, now) : null;
+  }
+  if (hasReadableLimits(own) || hubs.length === 0) {
+    return { kind: "instance", limits: own };
+  }
+  // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
+  return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
+}
+
+export function nextPoolReset(window: LimitPoolWindow, now: number) {
+  const pooled = window.members.length > 1;
+  return (
+    window.resets.find((reset) => reset.at > now && (!pooled || reset.restoresPercent > 0)) ?? null
+  );
+}
+
+function hubPool(
+  driver: ServerProvider["driver"],
+  model: string | null,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+): InstanceUsageLimits | null {
+  const routes = hubRoutes(sources, driver, model);
+  const routed = sources.map((source) => ({
+    ...source,
+    accounts: source.accounts.filter(routes).map((account) =>
+      account.driver === "antigravity"
+        ? {
+            ...account,
+            usageLimits: {
+              ...account.usageLimits,
+              windows: account.usageLimits.windows.filter(
+                (window) => !window.stale && antigravityWindowLimitsModel(window, model),
+              ),
+            },
+          }
+        : account,
+    ),
+  }));
+  const readable = routed
+    .flatMap((source) => source.accounts)
+    .filter((account) => hasReadableLimits(account.usageLimits));
+  if (readable.length === 0) return null;
+  // A signed-in login joins the pool only as a fresher reading of an account the hub routes to.
+  const signedIn = providers.filter((provider) =>
+    readable.some(
+      (account) =>
+        account.driver === provider.driver &&
+        account.workspaceId === provider.auth.workspaceId &&
+        account.email !== undefined &&
+        account.email.toLowerCase() === provider.auth.email?.toLowerCase(),
+    ),
+  );
+  const presentations = new Map([
+    [
+      RESOLVER_ENVIRONMENT,
+      {
+        entry: { target: { label: "" } },
+        serverConfig: { providers: signedIn, usageLimitSources: routed },
+      },
+    ],
+  ]);
+  const pools = collectLimitPools(collectLimitAccounts(presentations), now);
+  return pools.length > 0 ? { kind: "pool", windows: pools.flatMap(displayLimitWindows) } : null;
 }
