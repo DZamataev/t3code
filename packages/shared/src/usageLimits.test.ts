@@ -4,7 +4,9 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageLimits,
   type UsageLimitSourceAccount,
+  type UsageLimitSourceSnapshot,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -24,6 +26,7 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  resolveInstanceUsageLimits,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
@@ -2185,5 +2188,201 @@ describe("Antigravity quotas a summary left out", () => {
         ]),
       ),
     ).toEqual(["Hub: The quota summary does not include the Gemini quota."]);
+  });
+});
+
+describe("instance usage limits", () => {
+  const resolvedNow = Date.parse("2026-10-30T12:00:00.000Z");
+  const checkedAt = "2026-10-30T11:59:00.000Z";
+  const claude = ProviderDriverKind.make("claudeAgent");
+  const codex = ProviderDriverKind.make("codex");
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+
+  function limitsAt(usedPercent: number): ServerProviderUsageLimits {
+    return {
+      checkedAt,
+      windows: [
+        {
+          id: "five_hour",
+          kind: "session",
+          label: "Session",
+          usedPercent,
+          windowDurationMins: 300,
+          resetsAt: "2026-10-30T13:17:00.000Z",
+        },
+      ],
+    };
+  }
+
+  const unsupported: ServerProviderUsageLimits = {
+    checkedAt,
+    windows: [],
+    unavailable: { reason: "unsupported" },
+  };
+
+  function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider {
+    return {
+      instanceId,
+      driver: claude,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: {
+        status: "authenticated",
+        type: "customEndpoint",
+        label: "Custom API endpoint",
+        endpoint: "http://127.0.0.1:8317",
+      },
+      checkedAt,
+      models: [],
+      slashCommands: [],
+      skills: [],
+      usageLimits,
+    };
+  }
+
+  interface HubAccountInput {
+    readonly id: string;
+    readonly driver?: ProviderDriverKind;
+    readonly models?: readonly string[];
+    readonly limits: ServerProviderUsageLimits;
+  }
+
+  function hub(
+    label: string,
+    accounts: readonly HubAccountInput[],
+    origin = "http://127.0.0.1:8317",
+  ): UsageLimitSourceSnapshot {
+    return {
+      id: UsageLimitSourceId.make(label),
+      kind: "cliproxy",
+      label,
+      origin,
+      checkedAt,
+      accounts: accounts.map((account) => ({
+        id: account.id,
+        driver: account.driver ?? claude,
+        ...(account.models ? { models: account.models } : {}),
+        usageLimits: account.limits,
+      })),
+    };
+  }
+
+  function shown(
+    own: ServerProviderUsageLimits,
+    sources: readonly UsageLimitSourceSnapshot[],
+    model: string | null,
+  ) {
+    const resolved = resolveInstanceUsageLimits(
+      instanceId,
+      model,
+      [claudeInstance(own)],
+      sources,
+      resolvedNow,
+    );
+    if (resolved?.kind !== "pool") return resolved;
+    return {
+      kind: resolved.kind,
+      rows: resolved.windows.map((window) => ({
+        label: window.label,
+        left: window.remainingPercent,
+        accounts: window.members.length,
+        from: {
+          hubs: [
+            ...new Set(
+              window.members.flatMap(({ account }) =>
+                account.environments.length === 0 && account.sourceLabel
+                  ? [account.sourceLabel]
+                  : [],
+              ),
+            ),
+          ],
+          signedIn: window.members.some(({ account }) => account.environments.length > 0),
+        },
+      })),
+    };
+  }
+
+  it("pools the hub for an instance that reads no limits of its own, as Antigravity on a key", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const agyId = ProviderInstanceId.make("antigravity");
+    const { usageLimits: _none, ...withoutLimits } = claudeInstance(unsupported);
+    const agy: ServerProvider = { ...withoutLimits, instanceId: agyId, driver: antigravity };
+    const gemini = (usedPercent: number): ServerProviderUsageLimits => ({
+      checkedAt,
+      windows: [
+        { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent },
+        { id: "3p-5h", kind: "session", label: "Claude & GPT (shared) · 5-hour", usedPercent: 90 },
+      ],
+    });
+    const sources = [
+      hub("Hub", [
+        {
+          id: "a.json",
+          driver: antigravity,
+          models: ["gemini-4-neon", "gemini-4-neon-xhigh"],
+          limits: gemini(20),
+        },
+        {
+          id: "b.json",
+          driver: antigravity,
+          models: ["gemini-4-neon", "gemini-4-neon-xhigh"],
+          limits: gemini(40),
+        },
+      ]),
+    ];
+    const resolved = resolveInstanceUsageLimits(
+      agyId,
+      "gemini-4-neon",
+      [agy],
+      sources,
+      resolvedNow,
+    );
+    expect(resolved?.kind).toBe("pool");
+    expect(
+      resolved?.kind === "pool"
+        ? resolved.windows.map((window) => [window.label, window.remainingPercent])
+        : null,
+    ).toEqual([["Gemini · 5-hour", 70]]);
+    // Without a hub there is nothing to show.
+    expect(resolveInstanceUsageLimits(agyId, "gemini-4-neon", [agy], [], resolvedNow)).toBeNull();
+  });
+
+  it("keeps an instance's failed reading instead of a hub it is not sent to", () => {
+    const failed: ServerProviderUsageLimits = {
+      checkedAt,
+      windows: [],
+      unavailable: { reason: "probeFailed" },
+    };
+    const direct = { ...claudeInstance(failed), auth: { status: "authenticated" as const } };
+    const elsewhere = claudeInstance(unsupported);
+    const readableHub = hub("Hub", [{ id: "a.json", limits: limitsAt(20) }]);
+    const otherHub = hub("Other", [{ id: "a.json", limits: limitsAt(20) }], "http://hub");
+    expect(
+      resolveInstanceUsageLimits(instanceId, null, [direct], [readableHub], resolvedNow),
+    ).toEqual({
+      kind: "instance",
+      limits: failed,
+    });
+    expect(
+      resolveInstanceUsageLimits(instanceId, null, [elsewhere], [otherHub], resolvedNow),
+    ).toEqual({
+      kind: "instance",
+      limits: unsupported,
+    });
+  });
+
+  it("pools only the accounts the hub routes the model to, even of another driver", () => {
+    const sources = [
+      hub("Hub", [
+        { id: "a.json", models: ["claude-opus-5-5"], limits: limitsAt(10) },
+        { id: "c.json", driver: codex, models: ["gpt-5.6-sol"], limits: limitsAt(30) },
+      ]),
+    ];
+    expect(shown(unsupported, sources, "gpt-5.6-sol[1m]")).toEqual({
+      kind: "pool",
+      rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
+    });
   });
 });

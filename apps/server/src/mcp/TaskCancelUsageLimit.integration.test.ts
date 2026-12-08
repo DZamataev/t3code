@@ -42,6 +42,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 
@@ -172,6 +173,9 @@ const makeLayer = (
     OrchestratorMcpService.layer.pipe(
       Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
       Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+      Layer.provide(
+        Layer.mock(UsageLimitSources.UsageLimitSources)({ current: Effect.succeed([]) }),
+      ),
     ),
     layerRecovery,
   ).pipe(

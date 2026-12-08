@@ -660,6 +660,28 @@ export const OrchestratorMcpModelOption = Schema.Struct({
 });
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 
+// Agents read these often, so times are UTC with minute precision and no seconds.
+const OrchestratorMcpMinuteTime = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/),
+);
+
+/** Percent left and, when the provider tells it, the reset time, both at minute precision. */
+export const OrchestratorMcpQuota = Schema.Struct({
+  left: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  resets: Schema.optional(OrchestratorMcpMinuteTime),
+});
+export type OrchestratorMcpQuota = typeof OrchestratorMcpQuota.Type;
+
+/** The compact quotas an agent needs to pick a provider, and when they were read. */
+export const OrchestratorMcpProviderUsageLimits = Schema.Struct({
+  at: OrchestratorMcpMinuteTime,
+  session: Schema.optional(OrchestratorMcpQuota),
+  weekly: Schema.optional(OrchestratorMcpQuota),
+  /** Claude's Fable-only weekly quota. */
+  weeklyFable: Schema.optional(OrchestratorMcpQuota),
+});
+export type OrchestratorMcpProviderUsageLimits = typeof OrchestratorMcpProviderUsageLimits.Type;
+
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
@@ -680,6 +702,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   canRunChildTask: Schema.Boolean,
   canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
+  usageLimits: Schema.optional(OrchestratorMcpProviderUsageLimits),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 

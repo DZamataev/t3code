@@ -145,6 +145,8 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import { capabilityUsageLimits } from "./capabilityUsageLimits.ts";
 
 // Return recoverable handles before common MCP client timeouts expire.
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
@@ -1411,6 +1413,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2893,6 +2896,8 @@ const make = Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
+      const usageLimitSourceSnapshots = yield* usageLimitSources.current;
+      const nowMillis = yield* Clock.currentTimeMillis;
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       return {
@@ -2936,6 +2941,16 @@ const make = Effect.gen(function* () {
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
               isFavorite(model),
           });
+          // A constrained entry cannot run, so its limits would only lengthen the answer.
+          const usageLimits =
+            constraints.length > 0
+              ? undefined
+              : capabilityUsageLimits({
+                  provider,
+                  providers,
+                  sources: usageLimitSourceSnapshots,
+                  now: nowMillis,
+                });
           return {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
@@ -2959,6 +2974,7 @@ const make = Effect.gen(function* () {
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
+            ...(usageLimits === undefined ? {} : { usageLimits }),
           };
         }),
         features: {
@@ -4058,4 +4074,5 @@ export const layer: Layer.Layer<
   | SecretRequests.SecretRequests
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
+  | UsageLimitSources.UsageLimitSources
 > = Layer.effect(OrchestratorMcpService, make);
