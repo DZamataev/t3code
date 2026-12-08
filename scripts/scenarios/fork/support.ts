@@ -135,10 +135,15 @@ export function waitForConfig<A>(
 }
 
 /** Calls one T3 MCP tool as an outside client and returns its JSON result. */
-export const callMcpTool = (baseUrl: string | undefined, name: string, args: object = {}) =>
+export const callMcpTool = (
+  baseUrl: string | undefined,
+  name: string,
+  args: object = {},
+  home: string = T3_HOME,
+) =>
   runPromise(
     Effect.gen(function* () {
-      const { stdout } = yield* makeState(T3_HOME).cli([
+      const { stdout } = yield* makeState(home).cli([
         "auth",
         "session",
         "issue",
