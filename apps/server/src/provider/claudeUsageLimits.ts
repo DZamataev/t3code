@@ -69,7 +69,7 @@ function scopedWindowShape(
   return {
     id: scopedWindowId(displayName),
     kind: "weekly",
-    label: `Weekly · ${displayName}`,
+    label: displayName,
     windowDurationMins: WEEK_MINS,
   };
 }

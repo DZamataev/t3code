@@ -21,7 +21,7 @@ export function resolveThreadHttpQuotas(
   );
 }
 
-export function poolSources(window: LimitPoolWindow) {
+export function poolSources(window: Pick<LimitPoolWindow, "members">) {
   const hubs = window.members.flatMap(({ account }) =>
     account.environments.length === 0 && account.sourceLabel ? [account.sourceLabel] : [],
   );

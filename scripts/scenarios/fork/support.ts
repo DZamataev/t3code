@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fork scenarios stand up local fakes of external services.
+// oxlint-disable effecttsgo/node-builtin-import -- Fork scenarios stand up local fakes of external services.
 // Shared helpers for the fork's own scenarios. Upstream has no `scenarios/fork/`, so merges from
 // upstream never conflict here; `vp run scenarios:fork` runs just this folder.
 import * as NodeHttp from "node:http";

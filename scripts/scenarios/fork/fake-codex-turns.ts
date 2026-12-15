@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The scenario writes a fake `codex app-server` to disk.
+// oxlint-disable effecttsgo/node-builtin-import -- The scenario writes a fake `codex app-server` to disk.
 // A fake `codex` CLI that runs one scripted turn per `turn/start` and answers `thread/sample` with
 // a prompt suggestion, the two calls the Codex adapter makes after a completed turn.
 import * as NodeFS from "node:fs";

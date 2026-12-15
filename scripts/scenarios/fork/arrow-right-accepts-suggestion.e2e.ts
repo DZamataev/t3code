@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The scenario keeps a fake `codex` CLI in a folder of its own.
+// oxlint-disable effecttsgo/node-builtin-import -- The scenario keeps a fake `codex` CLI in a folder of its own.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

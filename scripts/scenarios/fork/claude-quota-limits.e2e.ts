@@ -60,7 +60,7 @@ test(
           await t3.open("/usage");
           await expect
             .poll(() => limitCards(browser, "Claude"), { timeout: 90_000 })
-            .toEqual({ Session: "50%", Weekly: "80%", "Weekly · Fable": "98%" });
+            .toEqual({ Session: "50%", Weekly: "80%", Fable: "98%" });
           await app.screenshot("claude-limits-from-quota-endpoint");
           expect(endpoint.requests.length).toBeGreaterThan(0);
           expect(endpoint.requests.map((request) => request.headers["x-api-key"])).toEqual(
@@ -71,7 +71,7 @@ test(
           await screen.getByRole("button", "Refresh limits", { exact: true }).tap();
           await expect
             .poll(() => limitCards(browser, "Claude"), { timeout: 30_000 })
-            .toEqual({ Session: "75%", Weekly: "80%", "Weekly · Fable": "98%" });
+            .toEqual({ Session: "75%", Weekly: "80%", Fable: "98%" });
           await app.screenshot("claude-limits-after-refresh");
 
           const capabilities = (await callMcpTool(

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fork scenarios write fake provider CLIs to disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Fork scenarios write fake provider CLIs to disk.
 // Fake `claude` and `codex` CLIs that answer just enough of their protocols for a provider check
 // and a limits read. Neither runs a model: a turn fails at once instead of waiting. Also the
 // instance and Usage page helpers the limits scenarios share.
